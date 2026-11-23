@@ -1,8 +1,8 @@
 # :european_castle: Model Zoo
 
 - [For General Images](#for-general-images)
-- [For Anime Images](#for-anime-images)
-- [For Anime Videos](#for-anime-videos)
+- [For Anime Images](#for-anime-images--illustrations)
+- [For Anime Videos](#for-animation-videos)
 
 ---
 
