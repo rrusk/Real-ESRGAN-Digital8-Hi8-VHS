@@ -3,8 +3,12 @@
 # Follow INSTALL.md to build BasicSR against the installed stack.
 --extra-index-url https://download.pytorch.org/whl/cu128
 
-# Core constraints for BasicSR compatibility
-numpy==1.25.0
+# Core constraints for BasicSR compatibility. NumPy and OpenCV are pinned per
+# supported Python: 3.10 and 3.11 (Ubuntu 22.04) keep NumPy 1.25, which has no
+# Python 3.14 build; 3.14 (Ubuntu 26.04) uses NumPy 2. verify_env.py checks the
+# same versions. Python 3.12 and 3.13 have no validated set.
+numpy==1.25.0; python_version < "3.12"
+numpy==2.5.5; python_version >= "3.14"
 basicsr==1.4.2
 # Keep BasicSR on the supported SciPy API generation. patch_basicsr.py also
 # rewrites its deprecated ndimage import to the public namespace.
@@ -13,7 +17,8 @@ facexlib>=0.2.5
 gfpgan>=1.3.5
 
 # Media Processing
-opencv-python<4.10
+opencv-python==4.9.0.80; python_version < "3.12"
+opencv-python==5.1.0.95; python_version >= "3.14"
 ffmpeg-python
 Pillow
 tqdm

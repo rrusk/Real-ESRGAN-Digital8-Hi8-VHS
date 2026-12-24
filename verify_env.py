@@ -50,11 +50,24 @@ def report_wrong_interpreter():
     return 1
 
 
-COMMON_PACKAGES = {
-    "numpy": "1.25.0",
-    "basicsr": "1.4.2",
-    "opencv-python": "4.9.0.80",
+BASICSR_VERSION = "1.4.2"
+
+# The NumPy and OpenCV releases requirements.txt pins for each supported
+# Python: 3.10 and 3.11 for Ubuntu 22.04, 3.14 for Ubuntu 26.04.
+PYTHON_PACKAGES = {
+    (3, 10): {"numpy": "1.25.0", "opencv-python": "4.9.0.80"},
+    (3, 11): {"numpy": "1.25.0", "opencv-python": "4.9.0.80"},
+    (3, 14): {"numpy": "2.5.5", "opencv-python": "5.1.0.95"},
 }
+
+
+def expected_packages(python):
+    """Versions expected under Python (major, minor), or None if it has no validated set."""
+    pinned = PYTHON_PACKAGES.get(tuple(python))
+    if pinned is None:
+        return None
+    return {"basicsr": BASICSR_VERSION, **pinned}
+
 
 VALIDATED_STACKS = (
     {
@@ -168,8 +181,19 @@ def verify_environment():
     print("--- Real-ESRGAN Environment Verification ---")
     ok = True
 
+    python = sys.version_info[:2]
+    pinned = expected_packages(python)
+    if pinned is None:
+        supported = ", ".join(f"{major}.{minor}" for major, minor in PYTHON_PACKAGES)
+        print(f"[FAIL] Python {python[0]}.{python[1]} has no validated package set "
+              f"(supported: {supported})")
+        ok = False
+        pinned = {"basicsr": BASICSR_VERSION}
+    else:
+        print(f"[OK]   Python {sys.version.split()[0]}")
+
     installed = {}
-    package_names = set(COMMON_PACKAGES)
+    package_names = set(pinned)
     for stack in VALIDATED_STACKS:
         package_names.update(stack["packages"])
 
@@ -182,10 +206,10 @@ def verify_environment():
         else:
             print(f"[INFO] {package}: {version}")
 
-    for package, expected in COMMON_PACKAGES.items():
+    for package, version in pinned.items():
         actual = installed.get(package)
-        if actual is not None and public_version(actual) != expected:
-            print(f"[FAIL] {package}: expected {expected}, found {actual}")
+        if actual is not None and public_version(actual) != version:
+            print(f"[FAIL] {package}: expected {version}, found {actual}")
             ok = False
 
     matched_stack = None

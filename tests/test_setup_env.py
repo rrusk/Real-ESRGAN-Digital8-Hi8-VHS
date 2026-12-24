@@ -83,7 +83,7 @@ def test_old_python3_leaves_the_forced_venv_in_place(tmp_path, host):
     existing = venv(tmp_path / "venv")
     result = setup("--force", "--skip-models", "--venv", str(existing), env=host)
     assert result.returncode == 1
-    assert "Python 3.10 or 3.11 is required" in result.stderr
+    assert "Python 3.10, 3.11 or 3.14 is required" in result.stderr
     assert (existing / "pyvenv.cfg").is_file()
     assert "Removing existing" not in result.stdout
 
@@ -96,40 +96,119 @@ def test_old_venv_interpreter_is_refused_before_pip(tmp_path, host):
     assert "Installing Python packages" not in result.stdout
 
 
-@pytest.mark.parametrize("version", [(3, 9), (3, 12), (3, 14)])
-def test_unsupported_python_leaves_forced_venv_in_place(tmp_path, host, version):
-    """Execute the real version predicate against unsupported interpreter versions."""
-    import shlex
-    import sys
+def version_stub(directory, version, tar_filters=True):
+    """An interpreter that reports, and runs `-c` code under, the given version tuple.
 
-    host_bin = Path(host["PATH"].split(os.pathsep)[0])
-    program = f"import sys; sys.version_info = {version!r}; exec(sys.argv[1])"
-    stub(host_bin, "selected-python", (
+    With tar_filters False, tarfile lacks its extraction filters, as it does
+    before Python 3.10.12 and 3.11.4.
+    """
+    import shlex
+
+    program = f"import sys; sys.version_info = {version!r}; "
+    if not tar_filters:
+        program += "import tarfile; del tarfile.data_filter; "
+    program += "exec(sys.argv[1])"
+    shown = ".".join(map(str, version))
+    stub(directory, "selected-python", (
         "#!/bin/sh\n"
-        f"[ \"$1\" = --version ] && {{ echo 'Python {version[0]}.{version[1]}'; exit 0; }}\n"
+        f"[ \"$1\" = --version ] && {{ echo 'Python {shown}'; exit 0; }}\n"
         f"exec {shlex.quote(sys.executable)} -c {shlex.quote(program)} \"$2\"\n"
     ))
+
+
+@pytest.mark.parametrize("version", [(3, 9), (3, 12), (3, 13), (3, 15)])
+def test_unsupported_python_leaves_forced_venv_in_place(tmp_path, host, version):
+    """Execute the real version predicate against unsupported interpreter versions."""
+    version_stub(Path(host["PATH"].split(os.pathsep)[0]), version)
     existing = venv(tmp_path / "venv")
     result = setup("--force", "--python", "selected-python", "--venv", str(existing), env=host)
     assert result.returncode == 1
-    assert "Python 3.10 or 3.11 is required" in result.stderr
+    assert "Python 3.10, 3.11 or 3.14 is required" in result.stderr
     assert (existing / "pyvenv.cfg").is_file()
     assert "Removing existing" not in result.stdout
 
 
+@pytest.mark.parametrize("version", [(3, 10, 11), (3, 11, 3)])
+def test_python_without_tar_filters_leaves_forced_venv_in_place(tmp_path, host, version):
+    """install_basicsr.py needs tarfile's extraction filters; refuse before touching the venv."""
+    version_stub(Path(host["PATH"].split(os.pathsep)[0]), version, tar_filters=False)
+    existing = venv(tmp_path / "venv")
+    result = setup("--force", "--python", "selected-python", "--venv", str(existing), env=host)
+    assert result.returncode == 1
+    assert "lacks tarfile extraction filters" in result.stderr
+    assert "3.10.12, 3.11.4 or later" in result.stderr
+    assert (existing / "pyvenv.cfg").is_file()
+    assert "Removing existing" not in result.stdout
+
+
+def sourced(command, env):
+    """Run command in a shell that has sourced setup_env.sh, so main() does not run."""
+    return subprocess.run(["bash", "-c", f'source "$1" && {command}', "bash", str(SETUP)],
+                          capture_output=True, text=True, env={**os.environ, **env})
+
+
+@pytest.mark.parametrize("version", [(3, 10), (3, 11), (3, 14)])
+def test_supported_python_is_accepted(host, version):
+    """The interpreters requirements.txt pins a package set for pass the predicate."""
+    version_stub(Path(host["PATH"].split(os.pathsep)[0]), version)
+    result = sourced("require_python selected-python", host)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("packaged", [True, False], ids=["gpac-packaged", "no-gpac-package"])
+def test_apt_packages_leave_out_gpac_where_the_release_has_none(host, packaged):
+    """Ubuntu 26.04 has no gpac package; asking apt for it would fail the whole install."""
+    host_bin = Path(host["PATH"].split(os.pathsep)[0])
+    stub(host_bin, "apt-cache", f"#!/bin/sh\nexit {0 if packaged else 100}\n")
+    result = sourced("apt_packages", host)
+    assert result.returncode == 0, result.stderr
+    packages = result.stdout.split()
+    assert ("gpac" in packages) == packaged
+    assert {"ffmpeg", "jq", "mkvtoolnix"} <= set(packages)
+
+
+def test_missing_mp4box_points_to_the_source_build(tmp_path, host):
+    """Before its command check setup runs only bash and dirname, so PATH holds just those.
+
+    The host's own /usr/bin may hold a real MP4Box, which would hide the missing stub.
+    """
+    import shutil
+
+    host_bin = Path(host["PATH"].split(os.pathsep)[0])
+    (host_bin / "MP4Box").unlink()
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("bash", "dirname"):
+        (tools / name).symlink_to(shutil.which(name))
+    result = setup("--skip-models", "--venv", str(tmp_path / "venv"),
+                   env={"PATH": f"{host_bin}{os.pathsep}{tools}"})
+    assert result.returncode == 1
+    assert "MP4Box (gpac)" in result.stderr
+    assert "build MP4Box from GPAC source; see INSTALL.md" in result.stderr
+
+
 @pytest.mark.parametrize("build_fails", [False, True])
-def test_basicsr_uses_installed_stack_without_an_isolated_build(tmp_path, host, build_fails):
-    """Bootstrap before building, and never retry a failed build with isolation."""
+def test_basicsr_is_built_after_its_build_requirements(tmp_path, host, build_fails):
+    """Bootstrap before building BasicSR, and stop if the build fails.
+
+    install_basicsr.py's own pip command is tested in test_install_basicsr.py.
+    """
     interpreter = f"#!{sys.executable}\n" + '''import json, os, sys
 args = sys.argv[1:]
+
+def log(entry):
+    with open(os.environ["SETUP_PIP_LOG"], "a") as out:
+        out.write(json.dumps(entry) + "\\n")
+
 if args == ["--version"]:
     print("Python 3.10.12")
 elif args[0] == "-c":
     exec(args[1])
 elif args[:2] == ["-m", "pip"]:
-    with open(os.environ["SETUP_PIP_LOG"], "a") as log:
-        log.write(json.dumps(args[2:]) + "\\n")
-    if "--no-build-isolation" in args and os.environ["SETUP_FAIL_BASICSR"] == "1":
+    log(args[2:])
+elif args == ["dev_tools/install_basicsr.py"]:
+    log(["install_basicsr"])
+    if os.environ["SETUP_FAIL_BASICSR"] == "1":
         sys.exit(1)
 elif args[0] not in ("dev_tools/patch_basicsr.py", "verify_env.py"):
     raise SystemExit("Unexpected interpreter command: " + repr(args))
@@ -143,14 +222,11 @@ elif args[0] not in ("dev_tools/patch_basicsr.py", "verify_env.py"):
     assert result.returncode == int(build_fails), result.stdout + result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     bootstrap = next(i for i, args in enumerate(calls) if "torch" in args)
-    build = next(i for i, args in enumerate(calls) if "basicsr" in args)
+    build = calls.index(["install_basicsr"])
     assert bootstrap < build
     for requirement in ("numpy", "cython", "torchvision", "torchaudio"):
         assert requirement in calls[bootstrap]
-    for index in (bootstrap, build):
-        assert calls[index][calls[index].index("-c") + 1] == "requirements.txt"
-    assert "--no-build-isolation" in calls[build]
-    assert "--no-deps" in calls[build]
+    assert calls[bootstrap][calls[bootstrap].index("-c") + 1] == "requirements.txt"
     if build_fails:
         assert calls[build + 1:] == []
         assert "could not build BasicSR against the installed stack" in result.stderr

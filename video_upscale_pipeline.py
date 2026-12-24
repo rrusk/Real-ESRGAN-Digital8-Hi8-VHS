@@ -167,7 +167,7 @@ def check_venv():
     # sys.prefix != sys.base_prefix is the standard way to detect a venv in Python 3
     if not (sys.prefix != sys.base_prefix or 'VIRTUAL_ENV' in os.environ):
         print("\n[!] ERROR: Virtual environment not detected.")
-        print("    This pipeline requires specific versions (e.g., numpy<2.0) found in venv.")
+        print("    This pipeline requires the package versions pinned in requirements.txt, installed in venv.")
         print("    Please run: source venv/bin/activate")
         sys.exit(1)
 
@@ -1839,7 +1839,8 @@ def apply_sar_to_file(filepath, sar_str, pixel_width, pixel_height):
                            f"the pipeline writes MP4")
     tool = "MP4Box"
     if not shutil.which(tool):
-        raise RuntimeError(f"{tool} not found (sudo apt install gpac); without it the "
+        raise RuntimeError(f"{tool} not found (Ubuntu 22.04: sudo apt install gpac; "
+                           f"Ubuntu 26.04: build it from GPAC source, see INSTALL.md); without it the "
                            f"final output would not carry SAR {sar_str}")
     result = subprocess.run([tool, "-par", f"1={sar_num}:{sar_den}", filepath],
                             capture_output=True, text=True)

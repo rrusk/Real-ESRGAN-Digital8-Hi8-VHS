@@ -26,8 +26,10 @@ in these guides.
 
 Use Linux with GNU command-line tools, Bash, an NVIDIA graphics processor
 (GPU) supporting CUDA, NVIDIA's platform for running calculations on that
-processor, and **Python 3.10 or 3.11**. The pinned dependencies (fixed package
-versions) do not support Python 3.12 or later.
+processor, and **Python 3.10 or 3.11** (Ubuntu 22.04) or **3.14** (Ubuntu 26.04).
+The pinned dependencies (fixed package versions) have no tested set for Python
+3.12 or 3.13. Ubuntu 26.04 has no package for GPAC's `MP4Box`, which the
+pipeline needs; build it first as [INSTALL.md](INSTALL.md#1-system-tools) describes.
 Run commands from the repository root.
 
 ```bash
@@ -41,8 +43,8 @@ Setup installs required packages, repairs compatibility with the BasicSR
 restoration library, downloads model weights (files holding the AI's learned
 settings), and runs an isolated GPU smoke test (a small end-to-end processing
 check). System package installation uses `sudo`;
-omit `--system-deps` if the packages are already installed. Use `--python
-python3.11` to select an interpreter. See [INSTALL.md](INSTALL.md) for manual
+omit `--system-deps` if the packages are already installed. Use `--python` to
+select another supported interpreter, such as `python3.11`. See [INSTALL.md](INSTALL.md) for manual
 installation, supported configurations, and troubleshooting.
 
 ## Prepare and upscale one capture

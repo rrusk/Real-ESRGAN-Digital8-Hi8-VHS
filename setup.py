@@ -67,9 +67,12 @@ version_info = ({})
 
 
 def get_version():
+    # exec into an explicit namespace: from Python 3.13, locals() in a function
+    # does not see names bound by exec() (PEP 667).
+    namespace = {}
     with open(version_file, 'r') as f:
-        exec(compile(f.read(), version_file, 'exec'))
-    return locals()['__version__']
+        exec(compile(f.read(), version_file, 'exec'), namespace)
+    return namespace['__version__']
 
 
 def get_requirements(filename='requirements.txt'):
@@ -110,9 +113,10 @@ if __name__ == '__main__':
             'Programming Language :: Python :: 3',
             'Programming Language :: Python :: 3.10',
             'Programming Language :: Python :: 3.11',
+            'Programming Language :: Python :: 3.14',
         ],
         license='BSD-3-Clause License',
-        # NumPy 1.25 supports up to 3.11; the pipeline requires 3.10 syntax.
-        python_requires='>=3.10,<3.12',
+        # The Pythons requirements.txt pins a validated NumPy and OpenCV for.
+        python_requires='>=3.10,!=3.12.*,!=3.13.*,<3.15',
         install_requires=get_requirements(),
         zip_safe=False)

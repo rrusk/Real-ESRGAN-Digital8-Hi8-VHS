@@ -22,7 +22,7 @@
 #   --skip-models    Do not download model weights (~140MB).
 #   --skip-smoke     Skip the end-of-run upscale test.
 #   --venv DIR       Virtual environment directory (default: venv).
-#   --python EXE     Python 3.10 or 3.11 interpreter (default: python3).
+#   --python EXE     Python 3.10, 3.11 or 3.14 interpreter (default: python3).
 #   --force          Recreate the virtual environment from scratch. Refused
 #                    unless DIR holds pyvenv.cfg.
 #   --dry-run        Print the steps that would run, then exit.
@@ -58,10 +58,30 @@ declare -A REQUIRED_COMMANDS=(
 # verification falls back to a bounded byte scan.
 OPTIONAL_COMMANDS=(mediainfo)
 
-# The pinned NumPy supports up to Python 3.11; the pipeline requires 3.10 syntax.
+# APT_PACKAGES this release can install, one per line. Ubuntu 26.04 has no gpac
+# package, so MP4Box is built from GPAC's source there (INSTALL.md).
+apt_packages() {
+    local package
+    for package in "${APT_PACKAGES[@]}"; do
+        if [[ $package == gpac ]] && ! apt-cache show gpac >/dev/null 2>&1; then
+            continue
+        fi
+        printf '%s\n' "$package"
+    done
+}
+
+# Supported interpreters are those requirements.txt pins a validated NumPy and
+# OpenCV for: 3.10 and 3.11 (Ubuntu 22.04) and 3.14 (Ubuntu 26.04). 3.12 and
+# 3.13 have no validated set.
+#
+# install_basicsr.py unpacks BasicSR's source with tarfile's "data" extraction
+# filter, which Python 3.10.12 and 3.11.4 added. Earlier patch releases are
+# refused here, before the environment is created or removed.
 require_python() {  # require_python <interpreter>
-    "$1" -c 'import sys; sys.exit(not (3, 10) <= sys.version_info[:2] < (3, 12))' 2>/dev/null \
-        || die "Python 3.10 or 3.11 is required; $1 is $("$1" --version 2>&1 || echo missing)"
+    "$1" -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 10), (3, 11), (3, 14)))' 2>/dev/null \
+        || die "Python 3.10, 3.11 or 3.14 is required; $1 is $("$1" --version 2>&1 || echo missing)"
+    "$1" -c 'import sys, tarfile; sys.exit(not hasattr(tarfile, "data_filter"))' 2>/dev/null \
+        || die "$1 is $("$1" --version 2>&1), which lacks tarfile extraction filters; use 3.10.12, 3.11.4 or later"
 }
 
 # --force deletes the --venv directory, so it must be a virtual environment
@@ -115,8 +135,8 @@ main() {
 
     if (( dry_run )); then
         printf 'Would run, in %s:\n' "$root"
-        printf '  1. check system commands: %s, and Python 3.10 or 3.11 (%s)\n' "${!REQUIRED_COMMANDS[*]}" "$python_cmd"
-        (( system_deps )) && printf '     and apt install: %s\n' "${APT_PACKAGES[*]}"
+        printf '  1. check system commands: %s, and Python 3.10, 3.11 or 3.14 (%s)\n' "${!REQUIRED_COMMANDS[*]}" "$python_cmd"
+        (( system_deps )) && printf '     and apt install: %s\n' "$(apt_packages | paste -sd ' ')"
         if [[ -d $venv_dir ]] && (( ! force )); then
             printf '  2. reuse existing virtual environment %s\n' "$venv_dir"
         else
@@ -125,7 +145,7 @@ main() {
         fi
         printf '  3. install the pinned CUDA stack, then build BasicSR against it:\n'
         printf '     pip install -c requirements.txt numpy cython torch torchvision torchaudio\n'
-        printf '     pip install --no-build-isolation --no-deps -c requirements.txt basicsr\n'
+        printf '     python dev_tools/install_basicsr.py       (BasicSR source, fixed for Python 3.13+)\n'
         printf '     pip install -r requirements.txt\n'
         printf '  4. python dev_tools/patch_basicsr.py        (required)\n'
         printf '  5. pip install -e . --no-deps\n'
@@ -143,8 +163,12 @@ main() {
     # --- 1. system commands -------------------------------------------------
     step "Checking system commands"
     if (( system_deps )); then
-        note "Installing apt packages: ${APT_PACKAGES[*]}"
-        sudo apt install -y "${APT_PACKAGES[@]}" || die "apt install failed"
+        local packages=()
+        mapfile -t packages < <(apt_packages)
+        [[ " ${packages[*]} " == *" gpac "* ]] \
+            || note "This release has no gpac package, so MP4Box is not installed by apt; see INSTALL.md"
+        note "Installing apt packages: ${packages[*]}"
+        sudo apt install -y "${packages[@]}" || die "apt install failed"
     fi
     local command_name missing=()
     for command_name in "${!REQUIRED_COMMANDS[@]}"; do
@@ -155,6 +179,8 @@ main() {
         printf '[ERROR] Missing required command(s):\n' >&2
         printf '          %s\n' "${missing[@]}" >&2
         printf '        Install them, or re-run with --system-deps.\n' >&2
+        command -v MP4Box >/dev/null 2>&1 \
+            || printf '        Where no gpac package exists (Ubuntu 26.04), build MP4Box from GPAC source; see INSTALL.md.\n' >&2
         exit 1
     fi
     note "All required commands present"
@@ -197,10 +223,11 @@ main() {
     "$python_bin" -m pip install --quiet --upgrade pip setuptools wheel \
         || die "could not upgrade pip/setuptools/wheel"
     # Constraints select the pinned CUDA stack without starting a BasicSR build.
-    # Its build requirements must already exist before disabling isolation.
+    # install_basicsr.py builds BasicSR without isolation, so its build
+    # requirements must already be installed.
     "$python_bin" -m pip install -c requirements.txt numpy cython torch torchvision torchaudio \
         || die "could not install the pinned CUDA stack and BasicSR build requirements"
-    "$python_bin" -m pip install --no-build-isolation --no-deps -c requirements.txt basicsr \
+    "$python_bin" dev_tools/install_basicsr.py \
         || die "could not build BasicSR against the installed stack"
     "$python_bin" -m pip install -r requirements.txt \
         || die "pip install -r requirements.txt failed"
