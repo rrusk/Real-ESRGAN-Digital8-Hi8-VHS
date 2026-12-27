@@ -1,10 +1,14 @@
 # Installation
 
+These instructions are for Ubuntu 26.04, with FFmpeg 8. For Ubuntu 22.04, or an
+older graphics card such as a GTX 1060, use the
+[ubuntu-22.04 branch](https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS/tree/ubuntu-22.04)
+and its own instructions.
+
 The supported pipeline environment is Linux with GNU command-line tools, Bash,
-Python **3.10 or 3.11** (Ubuntu 22.04) or **3.14** (Ubuntu 26.04), and an NVIDIA
-GPU with a working CUDA driver. Each of these Pythons has its own pinned NumPy
-and OpenCV; see [Python package sets](#python-package-sets). Python 3.12 and 3.13
-have none, and setup refuses them. Commands below run from the repository root.
+Python **3.14**, and an NVIDIA GPU with a working CUDA driver. Setup refuses
+other Pythons; see [Python packages](#python-package-versions). Commands below
+run from the repository root.
 
 GPU means graphics processor; CUDA is NVIDIA's platform for running
 calculations on it. Model weights are downloaded files containing the AI's
@@ -26,16 +30,13 @@ checks basic processing. `venv/` is a virtual environment keeping this
 project's Python packages separate; `source venv/bin/activate` selects it for
 commands in the current terminal. Setup stops on failure.
 
-The system `python3` of Ubuntu 22.04 (3.10) and of Ubuntu 26.04 (3.14) is
-supported. Elsewhere, select a supported interpreter with `--python`, for example
-`--python python3.11`. An
-existing environment uses its own interpreter; `--force` recreates it with the
-selected interpreter after checking that it is safe to remove. Unsupported
-interpreters are rejected before the environment is created or removed.
+The system `python3` of Ubuntu 26.04 is Python 3.14. Elsewhere, select a Python
+3.14 with `--python`.
 
-```bash
-dev_tools/setup_env.sh --python python3.11 --dry-run
-```
+An existing environment uses its own interpreter; `--force` recreates it with
+the selected interpreter after checking that it is safe to remove. Unsupported
+interpreters are rejected before the environment is created or removed. Add
+`--dry-run` to see the steps without running them.
 
 Omit `--system-deps` when system packages are already installed. Missing commands
 are reported with their package names. `--skip-models` skips weights and the
@@ -56,58 +57,43 @@ the driver must support that runtime. The driver gives software access to the
 GPU; the runtime supplies libraries used while processing. A wheel is a
 packaged Python installation file.
 
-These configurations have been exercised by the project:
+This configuration has been exercised by the project:
 
 | GPU | Driver | Python stack |
 |---|---|---|
 | RTX 4060 Ti 8 GB | 595.99.02 | torch 2.11.0 + CUDA 12.8, torchvision 0.26.0, torchaudio 2.11.0 |
-| GTX 1060 6 GB | Not recorded | torch 2.0.1 + CUDA 11.7, torchvision 0.15.2, torchaudio 2.0.2 |
 
-`requirements.txt` installs the RTX configuration. `verify_env.py` recognizes
-both, but setup does not install the GTX configuration. CUDA 12.8 is the
+`requirements.txt` installs it and `verify_env.py` checks for it. CUDA 12.8 is the
 validated stack here, not an intrinsic requirement of the RTX 4060 Ti.
 [NVIDIA's Ada compatibility guide](https://docs.nvidia.com/cuda/ada-compatibility-guide/)
 describes compatibility with earlier CUDA builds.
 
 Standard-definition 2× processing has been exercised without tiling (splitting
-a picture into smaller areas to fit GPU memory) on these cards. GPU memory is
+a picture into smaller areas to fit GPU memory) on this card. GPU memory is
 called VRAM and is separate from the computer's main RAM. Memory needs depend
 on the model, dimensions, scale and other GPU users.
 Test a representative clip before committing to a long capture.
 
-## Python package sets
+## Python package versions
 
-`requirements.txt` pins NumPy and OpenCV for each supported Python, and
-`verify_env.py` checks the same versions. Both sets use the same torch, BasicSR
-and model weights.
+`requirements.txt` pins NumPy 2.5.5 and OpenCV (`opencv-python`) 5.1.0.95, and
+`verify_env.py` checks the same versions. They have been validated only with
+Python 3.14, so setup and `setup.py` refuse other Pythons.
 
-| Python | NumPy | OpenCV (`opencv-python`) | System `python3` of |
-|---|---|---|---|
-| 3.10 or 3.11 | 1.25.0 | 4.9.0.80 | Ubuntu 22.04 (3.10) |
-| 3.14 | 2.5.5 | 5.1.0.95 | Ubuntu 26.04 |
-
-NumPy 1.25 has no Python 3.14 build, so Python 3.14 uses NumPy 2. Python 3.12
-and 3.13 have no validated set; setup and `setup.py` refuse them.
-
-Python 3.10 must be release 3.10.12 or later, and 3.11 must be 3.11.4 or later.
-BasicSR's source is unpacked with tarfile's extraction filters, which those
-releases added. An updated Ubuntu 22.04 has 3.10.12. Setup refuses earlier
-releases before it creates or removes the environment.
-
-The 3.14 set has been exercised on Ubuntu 22.04, with a standalone Python 3.14.3
-build and the RTX 4060 Ti configuration above. That covered verification, the
-GPU smoke test, the Python and shell test suites, and a 30-second Hi8 capture
-prepared and then upscaled with the `hi8dv` profile in three chunks. The master
-and the upscale matched those made with Python 3.10, frame for frame and packet
-for packet. Ubuntu 26.04 itself, with its FFmpeg 8 and a source-built MP4Box,
-has not been exercised.
+On Ubuntu 26.04, with its own Python 3.14 and FFmpeg 8 and a source-built
+MP4Box, the GPU smoke test and the Python, shell and functional test suites
+pass. Two 30-second clips, one from a DVD and one from a Hi8 DV capture, were
+prepared and upscaled with the `hi8dv` profile and matched earlier upscales of
+the same recordings frame for frame in timing, with no significant visible
+difference. A two-hour Hi8 DV capture was prepared in full, though not
+upscaled; its sound stays within 5 ms of its pictures throughout.
 
 ## Manual installation
 
 ### 1. System tools
 
 The package names below are for Debian/Ubuntu systems; availability varies by
-release. Ubuntu 22.04 is the CI platform.
+release. CI runs on Ubuntu 26.04.
 
 ```bash
 sudo apt install ffmpeg python3-venv python3-pip curl jq mkvtoolnix gpac
@@ -120,8 +106,8 @@ above and build `MP4Box` with GPAC's
 [minimal static build](https://wiki.gpac.io/Build/build/GPAC-Build-Guide-for-Linux/#mp4box-gpac-only-minimal-static-build),
 which needs only build tools and `zlib1g-dev`; its `sudo make install` puts
 `MP4Box` on `PATH`. `setup_env.sh --system-deps` leaves `gpac` out by itself
-where the release has none. The pipeline has been exercised only with Ubuntu
-22.04's GPAC 2.0, so run the test suites after installing another build.
+where the release has none. The test suites have been run with GPAC 26.07; run
+them after installing another build.
 
 Required commands are `ffmpeg`, `ffprobe`, `python3`, `curl`, `jq`, `mkvmerge`
 and `MP4Box`. `mediainfo` is optional because CRF checks have a byte-scan
@@ -129,9 +115,8 @@ fallback. Model-comparison grids also need FFmpeg's `drawtext` filter.
 
 ### 2. Python packages
 
-Choose a supported interpreter: Python 3.10, 3.11 or 3.14, at the releases
-[Python package sets](#python-package-sets) gives. The system `python3` of an
-updated Ubuntu 22.04 or of 26.04 is one. For example:
+Use Python 3.14. On Ubuntu 26.04 that is the system `python3`; elsewhere, name
+your Python 3.14 in the first command:
 
 ```bash
 python3 -m venv venv
@@ -154,8 +139,7 @@ separate Torch download for its build environment. BasicSR is published only
 as source, and from Python 3.13 its `setup.py` stops with
 `KeyError: '__version__'`, so pip cannot build it unaided. The tool downloads
 the source, checks its SHA-256 against the one PyPI publishes, corrects that
-function, and installs the result with pip. It does the same on every
-supported Python, and leaves an installed BasicSR 1.4.2 alone.
+function, and installs the result with pip. It leaves an installed BasicSR 1.4.2 alone.
 
 The final `-r requirements.txt` installs and checks all runtime dependencies,
 including BasicSR's dependencies omitted by `--no-deps`.
@@ -217,8 +201,7 @@ pipeline. The binary is a separate project; see its
 
 | Symptom | Action |
 |---|---|
-| Unsupported Python | Select Python 3.10, 3.11 or 3.14 with setup's `--python` option. |
-| Interpreter lacks tarfile extraction filters | Update to Python 3.10.12, 3.11.4 or later (on Ubuntu 22.04, `sudo apt upgrade`), or select another with `--python`. |
+| Unsupported Python | Select a Python 3.14 with setup's `--python` option. |
 | BasicSR build stops with `KeyError: '__version__'` | Build it with `python dev_tools/install_basicsr.py`, not with pip directly. |
 | `MP4Box` missing on Ubuntu 26.04 | Build it from GPAC source; see [System tools](#1-system-tools). |
 | Missing `torchvision.transforms.functional_tensor` | Run `python dev_tools/patch_basicsr.py` inside the environment. |

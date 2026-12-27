@@ -111,12 +111,10 @@ if __name__ == '__main__':
             'License :: OSI Approved :: BSD License',
             'Operating System :: POSIX :: Linux',
             'Programming Language :: Python :: 3',
-            'Programming Language :: Python :: 3.10',
-            'Programming Language :: Python :: 3.11',
             'Programming Language :: Python :: 3.14',
         ],
         license='BSD-3-Clause License',
-        # The Pythons requirements.txt pins a validated NumPy and OpenCV for.
-        python_requires='>=3.10,!=3.12.*,!=3.13.*,<3.15',
+        # The Python requirements.txt pins a validated NumPy and OpenCV for.
+        python_requires='>=3.14,<3.15',
         install_requires=get_requirements(),
         zip_safe=False)

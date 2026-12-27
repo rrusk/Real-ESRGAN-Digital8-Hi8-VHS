@@ -146,26 +146,17 @@ def test_concat_avoids_accumulated_movie_duration_rounding(tmp_path):
         '-c:v', 'libx264', '-preset', 'fast', str(clip),
     ], check=True)
     source = timing(700 / 59.94, 59.94, 700)
-    for precise in (False, True):
-        listing = tmp_path / f'{precise}.txt'
-        if precise:
-            write_concat_list(listing, [clip] * 100)
-        else:
-            escaped = str(clip).replace("'", "'\\''")
-            listing.write_text(f"file '{escaped}'\n" * 100)
-        output = tmp_path / f'{precise}.mp4'
-        subprocess.run([
-            'ffmpeg', '-v', 'error', '-f', 'concat', '-safe', '0',
-            '-i', str(listing), '-c', 'copy', str(output),
-        ], check=True)
-        measured = probe_video_timing(str(output))
-        assert measured['frames'] == 700
-        result = validate_timing_measurements(source, measured, 1, 0)
-        if precise:
-            assert result['problems'] == []
-            assert abs(measured['span'] - source['duration']) < 0.001
-        else:
-            assert result['problems']
+    listing = tmp_path / 'chunks.txt'
+    write_concat_list(listing, [clip] * 100)
+    output = tmp_path / 'joined.mp4'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-f', 'concat', '-safe', '0',
+        '-i', str(listing), '-c', 'copy', str(output),
+    ], check=True)
+    measured = probe_video_timing(str(output))
+    assert measured['frames'] == 700
+    assert validate_timing_measurements(source, measured, 1, 0)['problems'] == []
+    assert abs(measured['span'] - source['duration']) < 0.001
 
 
 @pytest.fixture

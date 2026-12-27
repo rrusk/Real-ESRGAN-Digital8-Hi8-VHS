@@ -377,6 +377,8 @@ if [[ "$use_frontier" == true ]]; then
         # excludes README.md and anything else filed alongside the videos.
         [[ "$out_day" =~ ^[0-9]{8} ]] || continue
         key=$(day_date_key "$out_day")
+        # Both keys are YYYYMMDD text, so string order is date order.
+        # shellcheck disable=SC2071
         [[ "$key" > "$frontier" ]] && frontier="$key"
     done < <(find "$OUTPUT_ROOT" -mindepth 1 -maxdepth 1 -type f \
         -name '*.mp4' -printf '%f\n')
@@ -427,6 +429,7 @@ for day_name in "${day_list[@]}"; do
         # No assembled day video.  Classify based on the frontier.
         if [[ "$use_frontier" == true ]]; then
             key=$(day_date_key "$day_name")
+            # shellcheck disable=SC2071  # YYYYMMDD text, as above
             if [[ ! "$key" > "$frontier" ]]; then
                 echo "GAP   [$day_name] No assembled day video but later days are done — possible skip."
                 report_non_avi_files "$day_name" "$local_in_dir"

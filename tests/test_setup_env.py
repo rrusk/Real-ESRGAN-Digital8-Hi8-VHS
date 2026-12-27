@@ -83,7 +83,7 @@ def test_old_python3_leaves_the_forced_venv_in_place(tmp_path, host):
     existing = venv(tmp_path / "venv")
     result = setup("--force", "--skip-models", "--venv", str(existing), env=host)
     assert result.returncode == 1
-    assert "Python 3.10, 3.11 or 3.14 is required" in result.stderr
+    assert "Python 3.14 is required" in result.stderr
     assert (existing / "pyvenv.cfg").is_file()
     assert "Removing existing" not in result.stdout
 
@@ -96,17 +96,11 @@ def test_old_venv_interpreter_is_refused_before_pip(tmp_path, host):
     assert "Installing Python packages" not in result.stdout
 
 
-def version_stub(directory, version, tar_filters=True):
-    """An interpreter that reports, and runs `-c` code under, the given version tuple.
-
-    With tar_filters False, tarfile lacks its extraction filters, as it does
-    before Python 3.10.12 and 3.11.4.
-    """
+def version_stub(directory, version):
+    """An interpreter that reports, and runs `-c` code under, the given version tuple."""
     import shlex
 
     program = f"import sys; sys.version_info = {version!r}; "
-    if not tar_filters:
-        program += "import tarfile; del tarfile.data_filter; "
     program += "exec(sys.argv[1])"
     shown = ".".join(map(str, version))
     stub(directory, "selected-python", (
@@ -116,27 +110,14 @@ def version_stub(directory, version, tar_filters=True):
     ))
 
 
-@pytest.mark.parametrize("version", [(3, 9), (3, 12), (3, 13), (3, 15)])
+@pytest.mark.parametrize("version", [(3, 10), (3, 11), (3, 13), (3, 15)])
 def test_unsupported_python_leaves_forced_venv_in_place(tmp_path, host, version):
     """Execute the real version predicate against unsupported interpreter versions."""
     version_stub(Path(host["PATH"].split(os.pathsep)[0]), version)
     existing = venv(tmp_path / "venv")
     result = setup("--force", "--python", "selected-python", "--venv", str(existing), env=host)
     assert result.returncode == 1
-    assert "Python 3.10, 3.11 or 3.14 is required" in result.stderr
-    assert (existing / "pyvenv.cfg").is_file()
-    assert "Removing existing" not in result.stdout
-
-
-@pytest.mark.parametrize("version", [(3, 10, 11), (3, 11, 3)])
-def test_python_without_tar_filters_leaves_forced_venv_in_place(tmp_path, host, version):
-    """install_basicsr.py needs tarfile's extraction filters; refuse before touching the venv."""
-    version_stub(Path(host["PATH"].split(os.pathsep)[0]), version, tar_filters=False)
-    existing = venv(tmp_path / "venv")
-    result = setup("--force", "--python", "selected-python", "--venv", str(existing), env=host)
-    assert result.returncode == 1
-    assert "lacks tarfile extraction filters" in result.stderr
-    assert "3.10.12, 3.11.4 or later" in result.stderr
+    assert "Python 3.14 is required" in result.stderr
     assert (existing / "pyvenv.cfg").is_file()
     assert "Removing existing" not in result.stdout
 
@@ -147,10 +128,9 @@ def sourced(command, env):
                           capture_output=True, text=True, env={**os.environ, **env})
 
 
-@pytest.mark.parametrize("version", [(3, 10), (3, 11), (3, 14)])
-def test_supported_python_is_accepted(host, version):
-    """The interpreters requirements.txt pins a package set for pass the predicate."""
-    version_stub(Path(host["PATH"].split(os.pathsep)[0]), version)
+def test_supported_python_is_accepted(host):
+    """The interpreter requirements.txt pins a package set for passes the predicate."""
+    version_stub(Path(host["PATH"].split(os.pathsep)[0]), (3, 14))
     result = sourced("require_python selected-python", host)
     assert result.returncode == 0, result.stderr
 
@@ -201,7 +181,7 @@ def log(entry):
         out.write(json.dumps(entry) + "\\n")
 
 if args == ["--version"]:
-    print("Python 3.10.12")
+    print("Python 3.14.4")
 elif args[0] == "-c":
     exec(args[1])
 elif args[:2] == ["-m", "pip"]:

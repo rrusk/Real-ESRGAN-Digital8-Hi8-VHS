@@ -62,8 +62,8 @@ Upstream training-model tests require CUDA and are explicitly skipped on CPU
 hosts; the other Python tests run on a CPU.
 
 Shell suites use generated media and require FFmpeg, GPAC, mkvtoolnix, jq, and
-ShellCheck. GitHub Actions runs lint and these suites on Python 3.10, 3.11 and
-3.14, on Ubuntu 22.04.
+ShellCheck. GitHub Actions runs lint and these suites on
+Ubuntu 26.04 with its own Python 3.14.
 
 GPU inference needs a separate run of `dev_tools/smoke_test.sh` on an NVIDIA
 machine.

@@ -1619,9 +1619,9 @@ t_prepare_dvd_aac() {
     # before and after the encode rather than leaving it to the filters.
     local source_sar master_sar
     source_sar=$(ffprobe -v error -select_streams v:0 -show_entries stream=sample_aspect_ratio \
-        -of csv=p=0 "$source")
+        -of default=nw=1:nk=1 "$source")
     master_sar=$(ffprobe -v error -select_streams v:0 -show_entries stream=sample_aspect_ratio \
-        -of csv=p=0 "$master")
+        -of default=nw=1:nk=1 "$master")
     [[ $source_sar == 8:9 && $master_sar == 8:9 ]] \
         || { echo "Expected SAR 8:9 on source and master, found $source_sar and $master_sar"; return 1; }
     grep -Fq 'Aspect:        SAR 8:9 set on the master as on the source' "$d/prepare.log" \

@@ -610,22 +610,21 @@ elif [[ -z "$AUDIO_FORMAT" && "$IS_DV_SOURCE" == true ]]; then
     # Neither a -c copy remux nor increased -probesize/-analyzeduration helps:
     # the AVI demuxer commits its output stream mapping before the late audio
     # chunk is discovered during linear frame reading, so audio:0kB results
-    # regardless. The fix is to bypass the AVI container entirely by forcing
-    # '-f dv' (Step 2a below), which reads the raw DV bitstream directly and
-    # always exposes both video and audio. The encode pass then reads that temp
-    # file as ENCODE_INPUT. AAC is used for the same reason as the PCM branch
+    # regardless. Step 2a below instead copies the DV frames, which hold their
+    # own sound, into a raw DV file. The encode pass then reads that temp file
+    # as ENCODE_INPUT. AAC is used for the same reason as the PCM branch
     # above: reliable stream-level duration in the output file.
     if [[ "$FORCE_PCM" == true ]]; then
         AUDIO_PLAN="LOSSLESS (PCM assumed — DV/AVI remux + .mkv output, --pcm specified)"
         MASTER_EXT="mkv"
         echo -e "\n[INFO] --pcm specified: PCM audio preserved, output container switched to .mkv."
     else
-        AUDIO_PLAN="AAC 192k (PCM assumed — DV source with no audio in AVI index; -f dv remux recovers audio)"
+        AUDIO_PLAN="AAC 192k (PCM assumed — DV source with no audio in AVI index; recovered from the DV frames)"
     fi
     DV_AUDIO_REMUX_NEEDED=true
     echo -e "\n[INFO] DV source: no audio stream found by ffprobe, but DV always carries"
     echo "       PCM audio in the bitstream. Assuming PCM present (malformed AVI index)."
-    echo "       A raw DV demux pass (-f dv) will recover the audio before encoding."
+    echo "       It will be recovered from the DV frames before encoding."
 elif [[ "$AUDIO_FORMAT" == aac ]]; then
     AUDIO_PLAN="LOSSLESS (Bitstream copy of AAC)"
 elif [[ -z "$AUDIO_FORMAT" ]]; then
@@ -643,7 +642,7 @@ fi
 #
 # Decision logic:
 #   dvvideo                       → dv              (native DV capture)
-#   mpeg2video, bitrate > 6 Mbps  → hi8dv           (high-bitrate MPEG-2: pp=ac dering beneficial)
+#   mpeg2video, bitrate > 6 Mbps  → hi8dv           (high-bitrate MPEG-2: less temporal smoothing)
 #   mpeg2video, bitrate 3–6 Mbps  → balanced        (typical DVD bitrate)
 #   mpeg2video, bitrate < 3 Mbps  → aggressive      (low-bitrate DVD: heavy blocking)
 #   anything else                 → balanced        (safe default)
@@ -666,11 +665,11 @@ if [[ "$IS_DV_SOURCE" == true ]]; then
 elif [[ "$SOURCE_CODEC" == "mpeg2video" ]]; then
     if [[ -n "$SOURCE_BITRATE_MBPS" ]]; then
         # Bitrate says how hard the compression was, not what was recorded,
-        # so it can only move the suggestion towards heavier deblocking. Which
+        # so it can only move the suggestion towards heavier cleanup. Which
         # tape a DVD was made from is for the caller to say with --profile.
         if awk -v source_bitrate_mbps="$SOURCE_BITRATE_MBPS" 'BEGIN { exit (source_bitrate_mbps < 3.0) ? 0 : 1 }'; then
             SUGGESTED_PROFILE="aggressive"
-            SUGGESTED_PROFILE_REASON="MPEG-2 source at ${SOURCE_BITRATE_MBPS} Mbps — low bitrate, heavier deblock/dering needed"
+            SUGGESTED_PROFILE_REASON="MPEG-2 source at ${SOURCE_BITRATE_MBPS} Mbps — low bitrate, heavier denoising needed"
         else
             SUGGESTED_PROFILE="balanced"
             SUGGESTED_PROFILE_REASON="MPEG-2 source at ${SOURCE_BITRATE_MBPS} Mbps — DVD-level compression or lighter"
@@ -794,11 +793,10 @@ if [[ -n "$FFMPEG_LOGLEVEL" ]]; then
 fi
 
 # ENCODE_INPUT is normally the original source file. When DV_AUDIO_REMUX_NEEDED
-# is set (malformed AVI index hides the audio stream), we first extract the raw
-# DV bitstream using '-f dv' (Step 2a). The DV demuxer reads DIF blocks directly,
-# bypassing the broken AVI container headers entirely, and always exposes both
-# video and audio streams. The resulting temp MKV is used as ENCODE_INPUT so that
-# -c:a copy in the deinterlace encode has an actual audio stream to copy.
+# is set (malformed AVI index hides the audio stream), Step 2a first copies the
+# DV frames out of the AVI, unchanged, into a raw .dv file. A DV frame carries its
+# own sound, so FFmpeg reads both streams from that file, and the audio timing
+# check can rely on each picture holding its sound.
 # The temp file is removed on exit via trap.
 ENCODE_INPUT="$SOURCE_INPUT"
 REMUX_TMPFILE=""
@@ -811,16 +809,15 @@ cleanup_preparation() {
 }
 trap cleanup_preparation EXIT
 if [[ "$DV_AUDIO_REMUX_NEEDED" == true ]]; then
-    REMUX_TMPFILE=$(mktemp --suffix=.mkv)
-    echo -e "\n--- Step 2a: Raw DV demux to recover hidden audio stream ---"
-    echo "  > Reading $SOURCE_INPUT as raw DV bitstream (-f dv) → $REMUX_TMPFILE"
-    # -f dv forces the DV bitstream demuxer, bypassing the AVI container.
-    # The DV demuxer reads audio directly from the DIF blocks, so it is
-    # unaffected by the missing AVI index entry. -nostdin: see the ffmpeg
-    # argument notes before the master encode.
-    ffmpeg -nostdin -y -f dv -i "$SOURCE_INPUT" -c copy "$REMUX_TMPFILE"
+    REMUX_TMPFILE=$(mktemp --suffix=.dv)
+    echo -e "\n--- Step 2a: Copying the DV frames out of the AVI to recover their sound ---"
+    echo "  > $SOURCE_INPUT → $REMUX_TMPFILE"
+    # -f rawvideo writes the frames' own bytes one after another, which is what
+    # a raw DV file is. -nostdin: see the ffmpeg argument notes before the
+    # master encode.
+    ffmpeg -nostdin -y -i "$SOURCE_INPUT" -map 0:v:0 -c copy -f rawvideo "$REMUX_TMPFILE"
     ENCODE_INPUT="$REMUX_TMPFILE"
-    echo "  > Raw DV demux complete."
+    echo "  > DV frames copied."
 fi
 
 # Remove temp file on exit (normal, error, or signal).
@@ -850,6 +847,8 @@ if not p['audio_present']:
     print('No audio track')
 else:
     operation = 'stream copy' if p['copy'] else 'sample-aligned encode'
+    if 'dv_pictures' in p:
+        operation = 'every DV sample kept, timed to its pictures'
     print(f"{p['output_codec']} ({operation}); trim {p['trim_samples']} samples, "
           f"prepend {p['pad_samples']} and append {p['tail_pad_samples']} silence samples "
           f"at {p['sample_rate']} Hz")
@@ -1036,9 +1035,8 @@ if [ "$IS_INTERLACED" = true ]; then
     #   from the same frame through zscale with the siting stated.
     #
     #   zscale (libzimg) rather than scale: scale's own in_chroma_loc and
-    #   out_chroma_loc options do not exist in FFmpeg 4.4.2, the version this
-    #   targets. zscale's chromal/chromalin have existed since 2016 and this
-    #   build has --enable-libzimg.
+    #   out_chroma_loc options are recent, while zscale's chromal/chromalin have
+    #   existed since 2016 and Ubuntu's build has --enable-libzimg.
     #
     #   The siting comes from the source, not from this codec: see
     #   SOURCE_CHROMA_LOC above. DV declares topleft; MPEG-2 and MPEG-4 declare
@@ -1076,6 +1074,26 @@ if [ "$MASK_PIXELS" -gt 0 ]; then
     FILTER_CHAIN="${FILTER_CHAIN},drawbox=y=ih-${MASK_PIXELS}:h=${MASK_PIXELS}:color=black:t=fill"
 fi
 
+# The master holds a picture for every picture period, so a gap in the source's
+# timestamps is filled and the frame-count check below holds. The fps filter
+# does that from the timestamps alone; what ffmpeg's own output sync does with a
+# gap, or with a rate setpts has cleared, differs between releases. The rate is
+# exact, such as 60000/1001 for a field-rate NTSC master.
+if [[ ! $SOURCE_FPS =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+    echo "[ERROR] Could not read the source's frame rate (ffprobe says '${SOURCE_FPS}')." >&2
+    exit 1
+fi
+FILTER_CHAIN="${FILTER_CHAIN},fps=$(( BASH_REMATCH[1] * FRAME_MULTIPLIER ))/${BASH_REMATCH[2]}"
+
+# Label the frames smpte170m (BT.601 NTSC), so downstream consumers
+# (video_upscale_pipeline.py's pre-filter decode, ESRGAN Reader) use the correct
+# YCbCr<->RGB matrix rather than inferring it from SD resolution heuristics. A
+# source tagged with other colour was refused at the start. This is a filter, the
+# last one, because FFmpeg 8 ignores -color_primaries and -color_trc as output
+# options, and takes -colorspace as a conversion, which zscale refuses for a
+# source without colour tags.
+FILTER_CHAIN="${FILTER_CHAIN},setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m"
+
 echo "Generating master: $PROG_OUTPUT"
 
 # ffmpeg argument order notes:
@@ -1105,12 +1123,6 @@ echo "Generating master: $PROG_OUTPUT"
 #   pix_fmt from the filter chain. Ensures the encoded master matches the
 #   yuv444p frames produced by the filter chain above.
 #
-#   -colorspace/-color_primaries/-color_trc: stamp smpte170m (BT.601 NTSC)
-#   explicitly so downstream consumers (video_upscale_pipeline.py's pre-filter
-#   decode, ESRGAN Reader) use the correct YCbCr<->RGB matrix rather than
-#   inferring it from SD resolution heuristics. A source tagged with other
-#   colour was refused at the start.
-#
 #   -movflags +faststart is MP4-specific but harmless on MKV (ignored silently).
 # Mark the destination as incomplete until every post-encode validation
 # succeeds. EXIT also covers Ctrl-C and termination signals, preventing a
@@ -1128,9 +1140,6 @@ ffmpeg -nostdin -y $FFLAGS -i "$ENCODE_INPUT" \
     -vf "$FILTER_CHAIN" \
     -c:v libx264 -threads 0 -crf "$CRF_VALUE" -preset fast \
     -pix_fmt yuv444p \
-    -colorspace smpte170m \
-    -color_primaries smpte170m \
-    -color_trc smpte170m \
     -movflags +faststart \
     -metadata "comment=${MASTER_COMMENT}" \
     -map 0:v:0 -map '0:a:0?' \

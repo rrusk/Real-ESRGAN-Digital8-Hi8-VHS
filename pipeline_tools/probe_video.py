@@ -341,11 +341,13 @@ def idet_counts(input_file, meta, frames):
             ["ffmpeg", "-nostdin", *seek, "-i", input_file, "-filter:v", "idet",
              "-frames:v", str(count), "-an", "-f", "null", "-"],
             capture_output=True, text=True)
-        match = re.search(
+        # ffmpeg may set the filter up twice, and each instance prints a
+        # summary; the first then counted nothing, and the last is the real one.
+        found = re.findall(
             r"Multi frame detection: TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)",
             result.stderr)
-        if match:
-            counts = tuple(map(int, match.groups()))
+        if found:
+            counts = tuple(map(int, found[-1]))
             totals = counts if totals is None else tuple(map(sum, zip(totals, counts)))
     return totals
 
@@ -510,7 +512,7 @@ def check_bitrate_health(meta, input_file, fmt=None, is_bob_deinterlaced=False):
                     "-select_streams", "v:0",
                     "-count_packets",
                     "-show_entries", "stream=nb_read_packets",
-                    "-of", "csv=p=0",
+                    "-of", "default=nw=1:nk=1",
                     input_file
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -533,7 +535,7 @@ def check_bitrate_health(meta, input_file, fmt=None, is_bob_deinterlaced=False):
                 "-count_frames",
                 "-select_streams", "v:0",
                 "-show_entries", "stream=nb_read_frames",
-                "-of", "csv=p=0",
+                "-of", "default=nw=1:nk=1",
                 input_file
             ]
             frames = int(subprocess.check_output(cmd).decode().strip())

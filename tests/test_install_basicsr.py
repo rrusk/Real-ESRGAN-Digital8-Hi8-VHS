@@ -2,8 +2,7 @@
 
 Nothing here downloads or runs pip: fetching and pip's subprocess are replaced,
 and the archive is a small stand-in built by the test. The get_version tests run
-the real function text under the interpreter running the suite, so each Python
-the CI matrix covers exercises them.
+the real function text under the interpreter running the suite.
 """
 import ast
 import hashlib
@@ -155,17 +154,6 @@ def test_missing_torch_is_reported_before_downloading(tool, monkeypatch, capsys)
     assert "torch is not installed" in capsys.readouterr().err
 
 
-def test_python_without_tar_filters_is_refused_before_downloading(tool, monkeypatch, capsys):
-    """Python before 3.10.12 and 3.11.4 has no tarfile extraction filters."""
-    monkeypatch.delattr(tool.tarfile, "data_filter")
-    monkeypatch.setattr(tool, "fetch", lambda *args: pytest.fail("downloaded without tar filters"))
-    monkeypatch.setattr(tool.subprocess, "run", lambda *args, **kwargs: pytest.fail("ran pip"))
-    assert tool.main([]) == 1
-    err = capsys.readouterr().err
-    assert "lacks tarfile extraction filters" in err
-    assert "3.10.12, 3.11.4 or a later release" in err
-
-
 def test_fix_is_idempotent(tool, tmp_path):
     setup_py = tmp_path / "setup.py"
     setup_py.write_text("version_file = 'v.py'\n" + tool.FIXED_GET_VERSION)
@@ -192,14 +180,11 @@ def test_fixed_get_version_reads_the_version(version_file):
     assert get_version_from(load_tool().FIXED_GET_VERSION, version_file) == "9.8.7"
 
 
-def test_stock_get_version_fails_from_python_3_13(version_file):
+def test_stock_get_version_fails(version_file):
     """The reason the tool exists: exec() bindings vanish from locals() under PEP 667."""
     stock = load_tool().STOCK_GET_VERSION
-    if sys.version_info >= (3, 13):
-        with pytest.raises(KeyError, match="__version__"):
-            get_version_from(stock, version_file)
-    else:
-        assert get_version_from(stock, version_file) == "9.8.7"
+    with pytest.raises(KeyError, match="__version__"):
+        get_version_from(stock, version_file)
 
 
 def test_repository_setup_py_get_version_reads_the_version(version_file):

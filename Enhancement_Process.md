@@ -146,9 +146,8 @@ master's compression; its default is 12. The two values need not match.
 ### Pre-filter profiles
 
 A pre-filter is cleanup applied before the AI sees the picture. Each chunk
-uses a source-specific combination of `hqdn3d` (noise reduction), `pp`
-(compression-block and edge-ripple cleanup), and optional `unsharp` (edge
-sharpening). Current profiles include:
+uses a source-specific combination of `hqdn3d` (noise reduction) and
+optional `unsharp` (edge sharpening). Current profiles include:
 
 - `dv` for native MiniDV and Digital8 DV;
 - `hi8dv` for Hi8 played through a Digital8 camcorder and captured over FireWire;

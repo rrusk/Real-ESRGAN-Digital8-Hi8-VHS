@@ -22,7 +22,7 @@
 #   --skip-models    Do not download model weights (~140MB).
 #   --skip-smoke     Skip the end-of-run upscale test.
 #   --venv DIR       Virtual environment directory (default: venv).
-#   --python EXE     Python 3.10, 3.11 or 3.14 interpreter (default: python3).
+#   --python EXE     Python 3.14 interpreter (default: python3).
 #   --force          Recreate the virtual environment from scratch. Refused
 #                    unless DIR holds pyvenv.cfg.
 #   --dry-run        Print the steps that would run, then exit.
@@ -70,18 +70,11 @@ apt_packages() {
     done
 }
 
-# Supported interpreters are those requirements.txt pins a validated NumPy and
-# OpenCV for: 3.10 and 3.11 (Ubuntu 22.04) and 3.14 (Ubuntu 26.04). 3.12 and
-# 3.13 have no validated set.
-#
-# install_basicsr.py unpacks BasicSR's source with tarfile's "data" extraction
-# filter, which Python 3.10.12 and 3.11.4 added. Earlier patch releases are
-# refused here, before the environment is created or removed.
+# requirements.txt pins a NumPy and OpenCV validated only with this Python. Others
+# are refused here, before the environment is created or removed.
 require_python() {  # require_python <interpreter>
-    "$1" -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 10), (3, 11), (3, 14)))' 2>/dev/null \
-        || die "Python 3.10, 3.11 or 3.14 is required; $1 is $("$1" --version 2>&1 || echo missing)"
-    "$1" -c 'import sys, tarfile; sys.exit(not hasattr(tarfile, "data_filter"))' 2>/dev/null \
-        || die "$1 is $("$1" --version 2>&1), which lacks tarfile extraction filters; use 3.10.12, 3.11.4 or later"
+    "$1" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 14))' 2>/dev/null \
+        || die "Python 3.14 is required; $1 is $("$1" --version 2>&1 || echo missing)"
 }
 
 # --force deletes the --venv directory, so it must be a virtual environment
@@ -135,7 +128,7 @@ main() {
 
     if (( dry_run )); then
         printf 'Would run, in %s:\n' "$root"
-        printf '  1. check system commands: %s, and Python 3.10, 3.11 or 3.14 (%s)\n' "${!REQUIRED_COMMANDS[*]}" "$python_cmd"
+        printf '  1. check system commands: %s, and Python 3.14 (%s)\n' "${!REQUIRED_COMMANDS[*]}" "$python_cmd"
         (( system_deps )) && printf '     and apt install: %s\n' "$(apt_packages | paste -sd ' ')"
         if [[ -d $venv_dir ]] && (( ! force )); then
             printf '  2. reuse existing virtual environment %s\n' "$venv_dir"

@@ -1758,6 +1758,9 @@ packet_bounds() {  # packet_bounds <file> <stream-specifier>
         # ffprobe ends its CSV with a blank line; that is formatting, not a
         # malformed packet, and counting it as one failed every measurement.
         /^[[:space:]]*$/ { next }
+        # A packet with side data, such as the skipped start-up samples of
+        # AAC, ends its row in an empty field that is only formatting.
+        { sub(/,$/, "") }
         # Exactly two fields. NF < 2 caught a truncated row but let a row with
         # extra fields through, reading its first two and guessing about the
         # rest -- the same laxness the Python side had.
@@ -2165,7 +2168,7 @@ assemble_day_chapters() {
     local merged_pts_file
     merged_pts_file=$(mktemp "${TMPDIR:-/tmp}/merged_pts_XXXXXX.txt") || return 1
     if ! ffprobe -v error -select_streams v:0 -show_entries packet=pts_time \
-        -of csv=p=0 "$day_video" 2>/dev/null | sort -n > "$merged_pts_file"; then
+        -of default=nw=1:nk=1 "$day_video" 2>/dev/null | sort -n > "$merged_pts_file"; then
         echo "  [assemble] ERROR: could not read presentation timestamps from: $day_video" >&2
         rm -f "$chapter_file" "$merged_pts_file"; [[ -f "$day_video" ]] && rm -f "$day_video"
         return 1
@@ -2222,7 +2225,7 @@ assemble_day_chapters() {
     # them after this function returns successfully).
     local decoded_frames
     decoded_frames=$(ffprobe -v error -select_streams v:0 -count_frames \
-        -show_entries stream=nb_read_frames -of csv=p=0 "$day_video")
+        -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "$day_video")
     if [[ ! "$decoded_frames" =~ ^[0-9]+$ ]] || (( decoded_frames != cumulative_frames )); then
         echo "  [assemble] ERROR: final file decodes ${decoded_frames:-unknown} pictures; components decoded $cumulative_frames." >&2
         rm -f "$day_video"

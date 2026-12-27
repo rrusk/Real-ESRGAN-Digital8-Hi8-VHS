@@ -1,6 +1,6 @@
 """The supported Pythons and their package pins agree wherever they are stated.
 
-requirements.txt pins NumPy and OpenCV per Python with environment markers,
+requirements.txt pins NumPy and OpenCV,
 verify_env.py checks the same versions, setup.py's python_requires admits the
 same interpreters, and dev_tools/install_basicsr.py builds the pinned BasicSR.
 setup_env.sh's interpreter check is tested in test_setup_env.py.
@@ -55,7 +55,7 @@ def test_requirements_pin_what_verify_env_expects(python):
     assert exact_pins("%d.%d" % python, set(expected)) == expected
 
 
-@pytest.mark.parametrize("python", [(3, 12), (3, 13)], ids=["3.12", "3.13"])
+@pytest.mark.parametrize("python", [(3, 11), (3, 13)], ids=["3.11", "3.13"])
 def test_verify_env_has_no_package_set_for_untested_pythons(python):
     assert verify_env.expected_packages(python) is None
 

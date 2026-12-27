@@ -234,7 +234,7 @@ def inspect_media(path, want_video):
         raise NeedsReview(f"expected {expected}; found {layout or 'none'}")
     rate = int(audio[0]["sample_rate"])
     first = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                 "packet=pts", "-read_intervals", "%+#1", "-of", "csv=p=0",
+                 "packet=pts", "-read_intervals", "%+#1", "-of", "default=nw=1:nk=1",
                  str(path)], text=True).stdout.split()
     try:
         start = round(int(first[0]) * Fraction(audio[0]["time_base"]) * rate)

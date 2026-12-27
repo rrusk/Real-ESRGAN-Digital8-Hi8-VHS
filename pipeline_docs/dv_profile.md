@@ -27,7 +27,7 @@ can add different tape and playback defects, which is why their profiles are
 separate.
 
 The pipeline filters the prepared progressive master before neural upscaling.
-The `dv` profile combines modest denoising, postprocessing and light sharpening.
+The `dv` profile combines modest denoising and light sharpening.
 Excess filtering can remove real detail or exaggerate edges, so compare a short
 representative clip before committing to a long run.
 
@@ -36,13 +36,13 @@ representative clip before committing to a long run.
 For prepared input at or below 45 frames per second:
 
 ```text
-hqdn3d=1.5:1.5:4:4,pp=ac,unsharp=3:3:0.25
+hqdn3d=1.5:1.5:4:4,unsharp=3:3:0.25
 ```
 
 For input above 45 frames per second:
 
 ```text
-hqdn3d=1.5:1.5:2:2,pp=ac,unsharp=3:3:0.25
+hqdn3d=1.5:1.5:2:2,unsharp=3:3:0.25
 ```
 
 Temporal denoise compares neighbouring pictures over time; spatial denoise
@@ -56,10 +56,6 @@ authoritative.
 - `hqdn3d` reduces spatial and temporal noise before upscaling. Native DV often
   needs less filtering than an analog transfer; excessive denoising can smear
   movement and fine texture.
-- `pp=ac` combines horizontal and vertical deblocking with deringing: reducing
-  visible block boundaries and ripples around edges that the upscaler can
-  exaggerate.
-  See FFmpeg's [postprocessing filter documentation](https://ffmpeg.org/ffmpeg-filters.html#pp).
 - `unsharp=3:3:0.25` adds light edge sharpening. Stronger sharpening can create
   halos and amplify existing ringing, so the profile keeps this step modest.
 

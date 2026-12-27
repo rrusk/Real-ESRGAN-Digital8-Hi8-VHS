@@ -99,15 +99,22 @@ EXPECTED_PIX_FMT = "yuv444p"
 # The pipeline handles NTSC standard definition: prepare_video.sh refuses a
 # source tagged with any other colour standard, and stamps these values on
 # the master. inference_realesrgan_video.py's Writer (bgr24 -> yuv444p via
-# libx264) stamps the same values, and the concat and mux steps below stamp
-# them again. Without an explicit tag, a player has to guess the matrix on
-# conversion to RGB, which can produce a visible color/gamma shift.
+# libx264) stamps the same values, and the concat and mux steps below copy
+# the encoded stream with them. Without an explicit tag, a player has to guess
+# the matrix on conversion to RGB, which can produce a visible color/gamma shift.
 # smpte170m is the correct tag for NTSC SD (not bt470bg/PAL, and not bt709,
 # which is for HD). Supporting another standard means carrying the source's
 # tags through every one of those steps, not changing these constants alone.
 COLOR_PRIMARIES = "smpte170m"
 COLOR_TRC = "smpte170m"
 COLOR_SPACE = "smpte170m"
+
+# The labels go on the frames, as the last filter before an encode, and the
+# encoder writes them into the stream. FFmpeg 8 ignores -color_primaries and
+# -color_trc as output options, and treats -colorspace as a conversion target.
+# On RGB frames the filter also leaves the conversion to YCbCr at SMPTE 170M.
+COLOR_LABEL_FILTER = (f"setparams=color_primaries={COLOR_PRIMARIES}:color_trc={COLOR_TRC}"
+                      f":colorspace={COLOR_SPACE}")
 
 # --- ffmpeg invocation ---
 # Every ffmpeg command in this script passes -nostdin. Without it ffmpeg reads
@@ -1618,52 +1625,12 @@ def get_color_tags(video_file):
         return None
 
 
-def check_input_color_tags_unset(video_file, label, fatal=True):
-    """Accept absent color tags or tags matching this pipeline's smpte170m output.
-
-    The final mux stamps the expected tags. Conflicting values require review
-    rather than silently overwriting potentially correct color information.
-    fatal=False reports a warning instead of failing."""
-    tags = get_color_tags(video_file)
-    if tags is None:
-        print(f"  [color tag check] {label}: could not inspect "
-              f"{os.path.basename(video_file)} (not an error -- treated as unknown).")
-        return None
-
-    already_set = {k: v for k, v in tags.items() if v is not None}
-    if not already_set:
-        print(f"  [color tag check] {label}: {os.path.basename(video_file)} confirmed "
-              f"no color tags set, safe to stamp {COLOR_SPACE}.")
-        return already_set
-
-    # Tags present -- check whether they match the expected values.
-    expected = {"color_space": COLOR_SPACE, "color_transfer": COLOR_TRC,
-                "color_primaries": COLOR_PRIMARIES}
-    mismatched = {k: v for k, v in already_set.items() if expected.get(k) != v}
-    if mismatched:
-        msg = (f"{label}: {os.path.basename(video_file)} has color tag(s) set to "
-               f"unexpected values: {mismatched} (expected {COLOR_SPACE}). Refusing to "
-               f"stamp {COLOR_SPACE}/{COLOR_TRC}/{COLOR_PRIMARIES} over a mismatched value.")
-        if fatal:
-            print(f"  [color tag check] [ERROR] {msg}")
-            raise RuntimeError(
-                f"{msg}\nInvestigate before proceeding -- "
-                f"do not assume {COLOR_SPACE} is still the correct tag to apply."
-            )
-        else:
-            print(f"  [color tag check] [WARN] {msg}")
-    else:
-        print(f"  [color tag check] {label}: {os.path.basename(video_file)} already tagged "
-              f"{COLOR_SPACE} -- consistent with Writer tagging; mux will confirm.")
-    return already_set
-
-
 def check_output_color_tags(video_file, label, fatal=True):
     """
     Confirms video_file's color_space/color_transfer/color_primaries match
-    COLOR_SPACE/COLOR_TRC/COLOR_PRIMARIES, i.e. that the -colorspace/
-    -color_trc/-color_primaries flags passed at the mux/concat step actually
-    landed on the delivered file. Mirrors check_output_crf/
+    COLOR_SPACE/COLOR_TRC/COLOR_PRIMARIES. Encodes are checked before the
+    final stream copy, which cannot add a missing label, and the delivered
+    file after it. Mirrors check_output_crf/
     check_output_pix_fmt's policy of confirming the file that actually ships
     rather than trusting that the command which was supposed to tag it did
     so without error.
@@ -1839,8 +1806,8 @@ def apply_sar_to_file(filepath, sar_str, pixel_width, pixel_height):
                            f"the pipeline writes MP4")
     tool = "MP4Box"
     if not shutil.which(tool):
-        raise RuntimeError(f"{tool} not found (Ubuntu 22.04: sudo apt install gpac; "
-                           f"Ubuntu 26.04: build it from GPAC source, see INSTALL.md); without it the "
+        raise RuntimeError(f"{tool} not found (Ubuntu 26.04: build it from GPAC source, "
+                           f"see INSTALL.md); without it the "
                            f"final output would not carry SAR {sar_str}")
     result = subprocess.run([tool, "-par", f"1={sar_num}:{sar_den}", filepath],
                             capture_output=True, text=True)
@@ -1858,11 +1825,11 @@ def verify_output_sar(filepath, expected_sar, pixel_width, pixel_height):
     both must say what the source said."""
     container = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=sample_aspect_ratio", "-of", "csv=p=0", filepath],
+         "-show_entries", "stream=sample_aspect_ratio", "-of", "default=nw=1:nk=1", filepath],
         capture_output=True, text=True).stdout.strip()
     frame = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
-         "-show_entries", "frame=sample_aspect_ratio", "-of", "csv=p=0", filepath],
+         "-show_entries", "frame=sample_aspect_ratio", "-of", "default=nw=1:nk=1", filepath],
         capture_output=True, text=True).stdout.strip().splitlines()
     frame = frame[0].strip() if frame else ""
     if container != expected_sar or frame != expected_sar:
@@ -2130,6 +2097,10 @@ def probe_stream_bounds(media_file, stream):
         # Exactly two fields: a row carrying more than pts and duration is not
         # the output this parses, and reading its first two values would be a
         # guess about what the rest meant.
+        # A packet with side data, such as AAC's skipped start-up samples, ends
+        # its row in an empty field that is only formatting.
+        if len(parts) == 3 and not parts[2].strip():
+            parts.pop()
         if len(parts) != 2:
             return None
         try:
@@ -2469,12 +2440,12 @@ def get_video_dimensions(video_file):
     cmd = [
         "ffprobe", "-v", "error", "-select_streams", "v:0",
         "-show_entries", "stream=width,height",
-        "-of", "csv=s=x:p=0",
+        "-of", "default=nw=1:nk=1",
         video_file
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
     try:
-        w, h = map(int, result.stdout.strip().split('x'))
+        w, h = map(int, result.stdout.split())
         return w, h
     except Exception as e:
         raise RuntimeError(f"Could not parse video dimensions. Output: '{result.stdout}'. Error: {e}")
@@ -2603,18 +2574,18 @@ ESRGAN models (--model):
                            suit noisy VHS/Hi8 sources better than RealESRGAN_x2plus.
 
 Pre-filter profiles (--profile):
-  balanced   Default. DVD MPEG-2 and captures not made via DV. hqdn3d=2:2:6:6,     pp=fd, unsharp=3:3:0.2
-  aggressive Heavy noise, composite captures, low-bitrate DVD. hqdn3d=3:3:6:6,     pp=ac, unsharp=3:3:0.6
-  halo       White ghost lines / ringing around dark edges.    hqdn3d=4:4:8:8,     pp=fd, unsharp=3:3:0.2
-  dv         MiniDV / Digital8 / DV AVI sources.               hqdn3d=1.5:1.5:4:4, pp=ac, unsharp=3:3:0.25
-  hi8dv      Hi8 analog tape via DCR-TRV330 FireWire capture.  hqdn3d=2:2:5:5,     pp=ac, unsharp=3:3:0.2
-  vhsdv      VHS via TRV330 S-Video passthrough.               hqdn3d=2.5:3:5:5,   pp=ac, unsharp=3:3:0.2
+  balanced   Default. DVD MPEG-2 and captures not made via DV. hqdn3d=2:2:6:6,     unsharp=3:3:0.2
+  aggressive Heavy noise, composite captures, low-bitrate DVD. hqdn3d=3:3:6:6,     unsharp=3:3:0.6
+  halo       White ghost lines / ringing around dark edges.    hqdn3d=4:4:8:8,     unsharp=3:3:0.2
+  dv         MiniDV / Digital8 / DV AVI sources.               hqdn3d=1.5:1.5:4:4, unsharp=3:3:0.25
+  hi8dv      Hi8 analog tape via DCR-TRV330 FireWire capture.  hqdn3d=2:2:5:5,     unsharp=3:3:0.2
+  vhsdv      VHS via TRV330 S-Video passthrough.               hqdn3d=2.5:3:5:5,   unsharp=3:3:0.2
   vhsdv_nosharp    As vhsdv, no pre-sharpening. For clean S-Video captures where ESRGAN
-                   sharpening alone suffices.                   hqdn3d=2.5:3:5:5,   pp=ac
+                   sharpening alone suffices.                   hqdn3d=2.5:3:5:5
   vhsdv_lightdenoise  As vhsdv_nosharp, lighter luma spatial denoise (1.5 vs 2.5).
                    Preserves face/skin texture for ESRGAN. Use when faces look waxy
-                   or pore-free after upscaling.               hqdn3d=1.5:3:5:5,   pp=ac
-  vhsdv_composite  VHS via TRV330 composite passthrough.       hqdn3d=2.5:3.5:5:5, pp=ac, unsharp=3:3:0.2
+                   or pore-free after upscaling.               hqdn3d=1.5:3:5:5
+  vhsdv_composite  VHS via TRV330 composite passthrough.       hqdn3d=2.5:3.5:5:5, unsharp=3:3:0.2
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -2660,13 +2631,13 @@ Pre-filter profiles (--profile):
         help=(
             "Pre-filter profile (default: balanced). "
             "balanced:   MPEG-2 DVD sources (~4.6Mbps). Light denoise, temporal 6:6 stability, "
-            "fast deblock, minimal sharpen. "
+            "minimal sharpen. "
             "aggressive: Heavy noise, composite captures, or low-bitrate DVD. Stronger denoise, "
-            "full deblock+dering, more sharpen. "
-            "halo:       White ghost lines around dark edges. Heavy denoise, fast deblock, minimal sharpen. "
-            "dv:         MiniDV/Digital8/DV AVI. Lighter denoise, stronger deblock+dering, gentle sharpen. "
+            "more sharpen. "
+            "halo:       White ghost lines around dark edges. Heavy denoise, minimal sharpen. "
+            "dv:         MiniDV/Digital8/DV AVI. Lighter denoise, gentle sharpen. "
             "hi8dv:      Hi8 analog tape via DCR-TRV330 FireWire capture. Moderate spatial denoise, "
-            "full deblock+dering, lighter temporal than balanced."
+            "lighter temporal than balanced."
         )
     )
     parser.add_argument(
@@ -2949,53 +2920,53 @@ def main(args):
     #
     # 30fps profiles (bwdif mode=0 masters, or any source <= 45fps):
     #
-    #   balanced   hqdn3d=2:2:6:6, pp=fd, unsharp=3:3:0.2
+    #   balanced   hqdn3d=2:2:6:6, unsharp=3:3:0.2
     #     Light spatial denoise preserves texture for ESRGAN. Temporal at 6:6 stabilises
-    #     frame-to-frame flicker without touching real detail. pp=fd handles DVD
-    #     macroblocking. Minimal sharpening avoids pre-upscale halos.
+    #     frame-to-frame flicker without touching real detail. Minimal
+    #     sharpening avoids pre-upscale halos.
     #     Tuned for MPEG-2 DVD sources (~4.6Mbps). Use hi8dv for higher-bitrate
-    #     MPEG-2 sources where pp=ac dering is beneficial.
+    #     MPEG-2 sources, which need less temporal smoothing.
     #
-    #   aggressive hqdn3d=3:3:6:6, pp=ac, unsharp=3:3:0.6
+    #   aggressive hqdn3d=3:3:6:6, unsharp=3:3:0.6
     #     Stronger denoise and sharpening for heavy noise or composite-captured sources.
-    #     pp=ac full deblock+dering suited to low-bitrate DVD or VHS via composite.
+    #     Suited to low-bitrate DVD or VHS via composite.
     #
-    #   halo       hqdn3d=4:4:8:8, pp=fd, unsharp=3:3:0.2
+    #   halo       hqdn3d=4:4:8:8, unsharp=3:3:0.2
     #     Heavy denoise suppresses source ringing that ESRGAN would otherwise amplify.
     #     Use only if you see white ghost lines around dark edges in output.
     #
-    #   dv         hqdn3d=1.5:1.5:4:4, pp=ac, unsharp=3:3:0.25
+    #   dv         hqdn3d=1.5:1.5:4:4, unsharp=3:3:0.25
     #     DV compression produces DCT block noise and mosquito ringing rather than
-    #     analog grain. Lighter spatial denoise preserves genuine DV detail; pp=ac
-    #     targets block/ringing artifacts; moderate temporal smoothing handles
-    #     low-light flicker without over-filtering clean digital footage.
+    #     analog grain. Lighter spatial denoise preserves genuine DV detail;
+    #     moderate temporal smoothing handles low-light flicker without
+    #     over-filtering clean digital footage.
     #
-    #   hi8dv      hqdn3d=2:2:5:5, pp=ac, unsharp=3:3:0.2
+    #   hi8dv      hqdn3d=2:2:5:5, unsharp=3:3:0.2
     #     For Hi8 analog tapes captured via Sony DCR-TRV330 over FireWire as a
     #     DV stream (analog passthrough capture). Also suitable for higher-bitrate
-    #     MPEG-2 sources (>~6Mbps) where pp=ac dering is preferable to pp=fd.
+    #     MPEG-2 sources (>~6Mbps).
     #     Spatial denoise matches balanced (2:2); temporal at 5:5 (lighter than
     #     balanced's 6:6) since high-bitrate sources have less inter-frame
-    #     compression flicker to suppress. pp=ac provides full deblock+dering.
+    #     compression flicker to suppress.
     #
-    #   vhsdv      hqdn3d=2.5:3:5:5, pp=ac, unsharp=3:3:0.2
+    #   vhsdv      hqdn3d=2.5:3:5:5, unsharp=3:3:0.2
     #     For VHS tape via TRV330 passthrough using S-Video input. Slightly
     #     stronger chroma spatial denoise (3 vs 2) vs hi8dv to address VHS
     #     color-under chroma noise. Same temporal values as hi8dv.
     #
-    #   vhsdv_nosharp    hqdn3d=2.5:3:5:5, pp=ac   (no unsharp)
+    #   vhsdv_nosharp    hqdn3d=2.5:3:5:5   (no unsharp)
     #     Same as vhsdv but with pre-sharpening removed entirely. Use when
     #     RealESRGAN's own sharpening is sufficient and unsharp is producing
     #     a cartoonish or plastic look on faces.
     #
-    #   vhsdv_lightdenoise  hqdn3d=1.5:3:5:5, pp=ac   (no unsharp, lighter luma spatial)
+    #   vhsdv_lightdenoise  hqdn3d=1.5:3:5:5   (no unsharp, lighter luma spatial)
     #     As vhsdv_nosharp but luma spatial denoise reduced from 2.5 to 1.5.
     #     Preserves face and skin texture so ESRGAN has real detail to work
     #     with rather than hallucinating texture over a pre-smoothed surface.
     #     Chroma spatial stays at 3 to keep VHS color-under noise suppressed.
     #     Use when faces look waxy or pore-free after vhsdv_nosharp upscaling.
     #
-    #   vhsdv_composite  hqdn3d=2.5:3.5:5:5, pp=ac, unsharp=3:3:0.2
+    #   vhsdv_composite  hqdn3d=2.5:3.5:5:5, unsharp=3:3:0.2
     #     For VHS tape via TRV330 passthrough using composite input. Elevated
     #     chroma spatial (3.5) targets dot crawl and cross-colour artifacts
     #     introduced by comb filter luma/chroma separation.
@@ -3003,50 +2974,50 @@ def main(args):
     # 60fps profiles (bwdif mode=1 masters, source > 45fps):
     #   Temporal values halved vs. 30fps counterparts. All other values identical.
     #
-    #   balanced   hqdn3d=2:2:3:3, pp=fd, unsharp=3:3:0.2
-    #   aggressive hqdn3d=3:3:3:3, pp=ac, unsharp=3:3:0.6
-    #   halo       hqdn3d=4:4:4:4, pp=fd, unsharp=3:3:0.2
-    #   dv         hqdn3d=1.5:1.5:2:2, pp=ac, unsharp=3:3:0.25
-    #   hi8dv      hqdn3d=2:2:2.5:2.5, pp=ac, unsharp=3:3:0.2
+    #   balanced   hqdn3d=2:2:3:3, unsharp=3:3:0.2
+    #   aggressive hqdn3d=3:3:3:3, unsharp=3:3:0.6
+    #   halo       hqdn3d=4:4:4:4, unsharp=3:3:0.2
+    #   dv         hqdn3d=1.5:1.5:2:2, unsharp=3:3:0.25
+    #   hi8dv      hqdn3d=2:2:2.5:2.5, unsharp=3:3:0.2
 
     PROFILES_30FPS = {
-        "balanced": "hqdn3d=2:2:6:6,pp=fd,unsharp=3:3:0.2",
-        "aggressive": "hqdn3d=3:3:6:6,pp=ac,unsharp=3:3:0.6",
-        "halo": "hqdn3d=4:4:8:8,pp=fd,unsharp=3:3:0.2",
-        "dv": "hqdn3d=1.5:1.5:4:4,pp=ac,unsharp=3:3:0.25",
-        "hi8dv": "hqdn3d=2:2:5:5,pp=ac,unsharp=3:3:0.2",
+        "balanced": "hqdn3d=2:2:6:6,unsharp=3:3:0.2",
+        "aggressive": "hqdn3d=3:3:6:6,unsharp=3:3:0.6",
+        "halo": "hqdn3d=4:4:8:8,unsharp=3:3:0.2",
+        "dv": "hqdn3d=1.5:1.5:4:4,unsharp=3:3:0.25",
+        "hi8dv": "hqdn3d=2:2:5:5,unsharp=3:3:0.2",
         # VHS via TRV330 passthrough (S-Video input).
         # Slightly stronger chroma spatial denoise (3 vs 2) vs hi8dv to
         # address VHS color-under chroma noise. Temporal values match hi8dv.
-        "vhsdv": "hqdn3d=2.5:3:5:5,pp=ac,unsharp=3:3:0.2",
+        "vhsdv": "hqdn3d=2.5:3:5:5,unsharp=3:3:0.2",
         # vhsdv without pre-sharpening. ESRGAN's internal sharpening is
         # sufficient for clean S-Video captures; unsharp stacked on top
         # produces cartoonish/plastic faces.
-        "vhsdv_nosharp": "hqdn3d=2.5:3:5:5,pp=ac",
+        "vhsdv_nosharp": "hqdn3d=2.5:3:5:5",
         # As vhsdv_nosharp but luma spatial denoise reduced from 2.5 to 1.5.
         # Preserves face/skin texture for ESRGAN to upscale rather than
         # hallucinate. Chroma spatial stays at 3 (VHS color-under noise).
         # Use when faces still look waxy/pore-free after vhsdv_nosharp.
-        "vhsdv_lightdenoise": "hqdn3d=1.5:3:5:5,pp=ac",
+        "vhsdv_lightdenoise": "hqdn3d=1.5:3:5:5",
         # VHS via TRV330 passthrough (composite input).
         # Elevated chroma spatial (3.5) targets dot crawl and cross-colour
         # artifacts introduced by comb filter luma/chroma separation.
-        "vhsdv_composite": "hqdn3d=2.5:3.5:5:5,pp=ac,unsharp=3:3:0.2",
+        "vhsdv_composite": "hqdn3d=2.5:3.5:5:5,unsharp=3:3:0.2",
     }
 
     # Temporal hqdn3d values (luma_tmp:chroma_tmp) halved for 60fps field-rate
     # masters. At twice the frame rate, consecutive frames are closer in time,
     # so the same temporal strength would over-smooth genuine motion.
     PROFILES_60FPS = {
-        "balanced": "hqdn3d=2:2:3:3,pp=fd,unsharp=3:3:0.2",
-        "aggressive": "hqdn3d=3:3:3:3,pp=ac,unsharp=3:3:0.6",
-        "halo": "hqdn3d=4:4:4:4,pp=fd,unsharp=3:3:0.2",
-        "dv": "hqdn3d=1.5:1.5:2:2,pp=ac,unsharp=3:3:0.25",
-        "hi8dv": "hqdn3d=2:2:2.5:2.5,pp=ac,unsharp=3:3:0.2",
-        "vhsdv": "hqdn3d=2.5:3:2.5:2.5,pp=ac,unsharp=3:3:0.2",
-        "vhsdv_nosharp": "hqdn3d=2.5:3:2.5:2.5,pp=ac",
-        "vhsdv_lightdenoise": "hqdn3d=1.5:3:2.5:2.5,pp=ac",
-        "vhsdv_composite": "hqdn3d=2.5:3.5:2.5:2.5,pp=ac,unsharp=3:3:0.2",
+        "balanced": "hqdn3d=2:2:3:3,unsharp=3:3:0.2",
+        "aggressive": "hqdn3d=3:3:3:3,unsharp=3:3:0.6",
+        "halo": "hqdn3d=4:4:4:4,unsharp=3:3:0.2",
+        "dv": "hqdn3d=1.5:1.5:2:2,unsharp=3:3:0.25",
+        "hi8dv": "hqdn3d=2:2:2.5:2.5,unsharp=3:3:0.2",
+        "vhsdv": "hqdn3d=2.5:3:2.5:2.5,unsharp=3:3:0.2",
+        "vhsdv_nosharp": "hqdn3d=2.5:3:2.5:2.5",
+        "vhsdv_lightdenoise": "hqdn3d=1.5:3:2.5:2.5",
+        "vhsdv_composite": "hqdn3d=2.5:3.5:2.5:2.5,unsharp=3:3:0.2",
     }
 
     profile = args.profile
@@ -3075,23 +3046,23 @@ def main(args):
 
     profile_descriptions = {
         "balanced": (
-            "Light spatial denoise, temporal stability, fast deblock, minimal sharpen. "
+            "Light spatial denoise, temporal stability, minimal sharpen. "
             "Optimised for Hi8/S-Video capture -> DVD (~4.6Mbps source)."
         ),
         "aggressive": (
-            "Strong denoise, full deblock+dering, more sharpen. "
+            "Strong denoise, more sharpen. "
             "Recommended for heavy noise, composite captures, or low-bitrate DVD sources."
         ),
         "halo": (
-            "Heavy denoise, fast deblock, minimal sharpen. "
+            "Heavy denoise, minimal sharpen. "
             "Use if you see white ghost lines around dark edges."
         ),
         "dv": (
-            "Light spatial denoise, moderate temporal smoothing, full deblock+dering, gentle sharpen. "
+            "Light spatial denoise, moderate temporal smoothing, gentle sharpen. "
             "Optimised for MiniDV / Digital8 / DV AVI sources."
         ),
         "hi8dv": (
-            "Light spatial denoise, moderate temporal smoothing, full deblock+dering, minimal sharpen. "
+            "Light spatial denoise, moderate temporal smoothing, minimal sharpen. "
             "Optimised for Hi8 tape via Digital8/FireWire direct DV capture."
         ),
         "vhsdv": (
@@ -3422,7 +3393,9 @@ def main(args):
     # ordinal zero remains ordinal zero regardless of the input container's
     # edit-list/B-frame timestamp representation. This is harmless for MKV and
     # whole-file inputs that already begin at zero.
-    prefilter_vf_with_normalized_pts = f"setpts=PTS-STARTPTS,{prefilter_vf}"
+    # The color labels come last, so the ESRGAN Reader decodes the pre-filtered
+    # file with the right YCbCr->RGB matrix rather than one guessed from its size.
+    prefilter_vf_with_normalized_pts = f"setpts=PTS-STARTPTS,{prefilter_vf},{COLOR_LABEL_FILTER}"
 
     source_sar = (get_video_sar(INPUT_VIDEO) if input_exists
                   else saved_source_measurements.get("sar"))
@@ -3689,12 +3662,6 @@ def main(args):
                 "-c:v", "libx264", "-threads", str(threads), "-crf", str(PREFILTER_CRF),
                 "-preset", "fast",
                 "-pix_fmt", "yuv444p",
-                # Explicit colorimetry on the pre-filter intermediate so
-                # the ESRGAN Reader's ffmpeg decode uses the correct YCbCr->RGB matrix
-                # rather than guessing from SD resolution heuristics.
-                "-colorspace", COLOR_SPACE,
-                "-color_primaries", COLOR_PRIMARIES,
-                "-color_trc", COLOR_TRC,
                 "-an",  # audio handled separately below
                 nc_prefiltered,
             ]
@@ -3950,11 +3917,8 @@ def main(args):
                 # ESRGAN-writer sites. This is a
                 # final-deliverable write site for --rife (the same role the
                 # ESRGAN writer has with RIFE off), so it must carry the same
-                # tags rather than relying on the final concat-mux step's
-                # -c:v copy to stamp them after the fact.
-                "-colorspace", COLOR_SPACE,
-                "-color_primaries", COLOR_PRIMARIES,
-                "-color_trc", COLOR_TRC,
+                # tags: the final mux copies the stream as it is.
+                "-vf", COLOR_LABEL_FILTER,
                 nc_final_out,
             ]
             try:
@@ -3986,11 +3950,8 @@ def main(args):
         # reach this point without it.
 
         print(f"  > Muxing video and audio into {FINAL_VIDEO_FILE}...")
-        # Confirm nc_final_out carries no color tag of its own before this mux
-        # stamps COLOR_SPACE/COLOR_TRC/COLOR_PRIMARIES onto it -- see
-        # check_input_color_tags_unset() docstring for why this must be
-        # checked rather than assumed.
-        check_input_color_tags_unset(nc_final_out, label="No-chunk pre-mux video", fatal=True)
+        # The mux copies the video stream with the color labels it has.
+        check_output_color_tags(nc_final_out, label="No-chunk pre-mux video", fatal=True)
         cmd_nc_mux = [
             "ffmpeg", "-nostdin", "-y",
             "-i", nc_final_out,
@@ -3998,13 +3959,6 @@ def main(args):
             "-map", "0:v", "-map", "1:a",
             "-c:v", "copy",
             "-c:a", "copy",
-            # Stamp colorimetry on the delivered file. This is a
-            # -c:v copy mux, so these flags only write container/stream
-            # metadata (no re-encode, no pixel change) -- confirmed by direct
-            # test. All current sources are NTSC SD; see COLOR_* constants.
-            "-colorspace", COLOR_SPACE,
-            "-color_trc", COLOR_TRC,
-            "-color_primaries", COLOR_PRIMARIES,
             # Do not use -shortest here. Damaged DV can contain fewer audio
             # packets than video frames; ending the mux at the shorter audio
             # stream would silently discard otherwise valid final pictures.
@@ -4487,7 +4441,7 @@ def main(args):
 
             os.makedirs(esrgan_temp_work_dir, exist_ok=True)
 
-            print("  > Pre-filtering (denoise, deblock, sharpen)...")
+            print("  > Pre-filtering (denoise, sharpen)...")
             prefiltered_chunk = os.path.join(esrgan_temp_work_dir, f"{chunk_name}_prefiltered.mp4")
             cmd_prefilter = [
                 "ffmpeg", "-nostdin", "-y",
@@ -4502,11 +4456,6 @@ def main(args):
                 # chroma subsampling step before ESRGAN sees the frames. yuv444p avoids
                 # that round-trip. libx264 requires pix_fmt to be stated explicitly —
                 # it does not infer it from the input stream.
-                # Explicit colorimetry so the ESRGAN Reader's ffmpeg decode
-                # uses the correct YCbCr->RGB matrix rather than guessing from SD heuristics.
-                "-colorspace", COLOR_SPACE,
-                "-color_primaries", COLOR_PRIMARIES,
-                "-color_trc", COLOR_TRC,
                 prefiltered_chunk
             ]
             try:
@@ -4720,11 +4669,8 @@ def main(args):
                 # becomes part of the final deliverable verbatim (concat below
                 # is a stream copy) for --rife, the same role the ESRGAN
                 # writer's promoted chunk has with RIFE off, so it must carry
-                # the same tags rather than relying on the final concat-mux
-                # step's -c:v copy to stamp them after the fact.
-                "-colorspace", COLOR_SPACE,
-                "-color_primaries", COLOR_PRIMARIES,
-                "-color_trc", COLOR_TRC,
+                # the same tags.
+                "-vf", COLOR_LABEL_FILTER,
                 final_output_file
             ]
             try:
@@ -4869,16 +4815,15 @@ def main(args):
 
     print(f"Concatenation list created: {CONCAT_FILE}")
 
-    # Confirm every chunk being concatenated carries no color tag of its own
-    # before this step stamps COLOR_SPACE/COLOR_TRC/COLOR_PRIMARIES onto the
-    # result. Checked per-chunk, not just the first: ffmpeg's concat demuxer
-    # with -c:v copy is confirmed (see check_output_pix_fmt) to silently
+    # Confirm every chunk being concatenated carries the color labels: the
+    # result keeps the ones its chunks have. Checked per-chunk, not just the
+    # first: ffmpeg's concat demuxer with -c:v copy is confirmed (see check_output_pix_fmt) to silently
     # accept chunks that disagree with each other, so a single check at the
     # front could miss a chunk that picked up a tag the others didn't.
     for i in range(total_processed_chunks):
         chunk_path = os.path.join(FINAL_CHUNKS_DIR, f"chunk_{i:03d}_final.mp4")
         if os.path.exists(chunk_path):
-            check_input_color_tags_unset(chunk_path, label=f"Pre-concat chunk {i:03d}", fatal=True)
+            check_output_color_tags(chunk_path, label=f"Pre-concat chunk {i:03d}", fatal=True)
 
     # Concat: always use plain stream copy, apply SAR after via container tools
     cmd_concat = [
@@ -4888,13 +4833,6 @@ def main(args):
         "-map", "0:v", "-map", "1:a",
         "-c:v", "copy",
         "-c:a", "copy",
-        # Stamp colorimetry on the delivered file. This is a
-        # -c:v copy concat, so these flags only write container/stream
-        # metadata (no re-encode, no pixel change) -- confirmed by direct
-        # test. All current sources are NTSC SD; see COLOR_* constants.
-        "-colorspace", COLOR_SPACE,
-        "-color_trc", COLOR_TRC,
-        "-color_primaries", COLOR_PRIMARIES,
         # Do not use -shortest here. A source with a short or damaged audio
         # stream must not truncate the concatenated video timeline. Matroska
         # and MP4 both permit the audio stream to end before the video stream.

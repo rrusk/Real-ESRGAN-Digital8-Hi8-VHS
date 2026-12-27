@@ -23,6 +23,11 @@ except ImportError:
     pip.main(['install', '--user', 'ffmpeg-python'])
     import ffmpeg
 
+# Labels the frames SMPTE 170M (NTSC SD) before encoding, so the bgr24->YCbCr
+# conversion uses that matrix and the stream says so. Must stay in sync with
+# COLOR_LABEL_FILTER in video_upscale_pipeline.py.
+COLOR_LABEL_FILTER = 'setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m'
+
 
 def get_video_meta_info(video_path):
     ret = {}
@@ -179,13 +184,7 @@ class Writer:
                                  # Pin quality explicitly. RIFE intermediates use CRF 16;
                                  # deliverable callers pass their requested CRF.
                                  crf=args.crf,
-                                 # Explicit colorimetry so the bgr24->yuv444p conversion
-                                 # uses the correct RGB->YCbCr matrix rather than guessing from SD
-                                 # resolution heuristics. Must stay in sync with COLOR_SPACE /
-                                 # COLOR_PRIMARIES / COLOR_TRC in video_upscale_pipeline.py.
-                                 colorspace='smpte170m',
-                                 color_primaries='smpte170m',
-                                 color_trc='smpte170m',
+                                 vf=COLOR_LABEL_FILTER,
                                  loglevel='error',
                                  acodec='copy').overwrite_output().run_async(
                                      pipe_stdin=True, pipe_stdout=True, cmd=args.ffmpeg_bin))
@@ -197,9 +196,7 @@ class Writer:
                                  vcodec='libx264',
                                  preset=args.preset,
                                  crf=args.crf,  # see rationale above
-                                 colorspace='smpte170m',      # see colorimetry rationale above
-                                 color_primaries='smpte170m',
-                                 color_trc='smpte170m',
+                                 vf=COLOR_LABEL_FILTER,
                                  loglevel='error').overwrite_output().run_async(
                                      pipe_stdin=True, pipe_stdout=True, cmd=args.ffmpeg_bin))
 

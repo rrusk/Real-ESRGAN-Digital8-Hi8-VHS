@@ -52,11 +52,8 @@ def report_wrong_interpreter():
 
 BASICSR_VERSION = "1.4.2"
 
-# The NumPy and OpenCV releases requirements.txt pins for each supported
-# Python: 3.10 and 3.11 for Ubuntu 22.04, 3.14 for Ubuntu 26.04.
+# The NumPy and OpenCV releases requirements.txt pins, by supported Python.
 PYTHON_PACKAGES = {
-    (3, 10): {"numpy": "1.25.0", "opencv-python": "4.9.0.80"},
-    (3, 11): {"numpy": "1.25.0", "opencv-python": "4.9.0.80"},
     (3, 14): {"numpy": "2.5.5", "opencv-python": "5.1.0.95"},
 }
 
@@ -78,15 +75,6 @@ VALIDATED_STACKS = (
             "torchaudio": "2.11.0",
         },
         "cuda": "12.8",
-    },
-    {
-        "name": "legacy GTX 1060 / CUDA 11.7",
-        "packages": {
-            "torch": "2.0.1",
-            "torchvision": "0.15.2",
-            "torchaudio": "2.0.2",
-        },
-        "cuda": "11.7",
     },
 )
 

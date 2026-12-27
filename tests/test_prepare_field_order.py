@@ -64,6 +64,19 @@ def test_field_order_overrides_detection_and_is_recorded(tmp_path, interlaced_bf
     assert 'field order: tff set by --field-order' in comment
 
 
+def test_gap_in_the_source_timestamps_is_filled(tmp_path):
+    # MPEG-4 in AVI with one picture missing: 59 pictures on a 60-picture timeline.
+    source = tmp_path / 'gapped.avi'
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=720x480:rate=30000/1001:duration=2',
+                    '-vf', "select='not(eq(n,30))'", '-vsync', '0', '-c:v', 'mpeg4', str(source)], check=True)
+    assert frames_and_comment(source)[0] == 59
+    result, masters = prepare(tmp_path, source, '--field-order', 'progressive')
+    assert result.returncode == 0, (result.stdout + result.stderr)[-5000:]
+    assert 'gapped timestamps' in result.stdout
+    assert frames_and_comment(masters[0])[0] == 60
+
+
 def test_field_order_progressive_skips_deinterlacing(tmp_path, interlaced_bff):
     result, masters = prepare(tmp_path, interlaced_bff, '--field-order', 'progressive')
     assert result.returncode == 0, (result.stdout + result.stderr)[-5000:]

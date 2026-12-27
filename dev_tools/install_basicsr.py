@@ -15,7 +15,7 @@ even download the source then, because downloading runs the same setup.py.
 This tool fetches the release archive itself and checks it against the SHA-256
 that PyPI publishes. It rewrites that one function to exec into a dictionary
 and installs the result with pip. The rewritten function returns the same
-version on every supported Python, so they all install BasicSR the same way.
+version.
 
 The build runs without isolation and without dependencies. BasicSR's setup.py
 imports torch, and an isolated build would download a second torch to satisfy
@@ -102,8 +102,6 @@ def build_parser():
             "  1  not installed: see the [ERROR] line\n"
             "  2  command-line error\n\n"
             "Dependencies:\n"
-            "  Python 3.10.12, 3.11.4 or later, for tarfile's extraction "
-            "filters;\n"
             "  pip, and numpy, cython and torch already installed in the "
             "environment"
         ),
@@ -139,11 +137,6 @@ def installed_version():
 
 def torch_available():
     return importlib.util.find_spec("torch") is not None
-
-
-def tar_filters_available():
-    """True when tarfile has extraction filters (Python 3.10.12, 3.11.4 and later)."""
-    return hasattr(tarfile, "data_filter")
 
 
 def fetch(url, destination):
@@ -247,11 +240,6 @@ def main(argv=None):
     if version == BASICSR_VERSION:
         print(f"[SKIP] basicsr {BASICSR_VERSION} is already installed; nothing was built.")
         return 0
-    if not tar_filters_available():
-        print(f"[ERROR] Python {sys.version.split()[0]} lacks tarfile extraction filters, which "
-              "unpack the source safely.", file=sys.stderr)
-        print("        Use Python 3.10.12, 3.11.4 or a later release.", file=sys.stderr)
-        return 1
     if not torch_available():
         print("[ERROR] torch is not installed in this environment, and BasicSR's setup.py "
               "imports it.", file=sys.stderr)

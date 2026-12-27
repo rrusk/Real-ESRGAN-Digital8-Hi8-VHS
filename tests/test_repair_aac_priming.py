@@ -23,8 +23,6 @@ pytestmark = pytest.mark.skipif(
 RATE = 48000
 TRIM = 1500         # the plan's lead-in: source sample TRIM is master sample 0
 SECONDS = 12
-COLOUR = ["-colorspace", "smpte170m", "-color_trc", "smpte170m",
-          "-color_primaries", "smpte170m"]
 
 
 def ffmpeg(*args):
@@ -48,7 +46,7 @@ def make_run(root, name, audio, master, plan):
         (run / "logs").mkdir()
         (run / "logs" / "audio_timing_plan.json").write_text(json.dumps(plan))
     ffmpeg("-i", master, *audio, "-map", "0:v", "-map", "1:a", "-c", "copy",
-           *COLOUR, "-movflags", "+faststart", run / "videos" / "tape_x2.mp4")
+           "-movflags", "+faststart", run / "videos" / "tape_x2.mp4")
     return run
 
 
@@ -62,7 +60,7 @@ def media(tmp_path_factory):
     master = d / "master.mp4"           # trimmed and encoded as prepare_video.sh does
     ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=64x48:rate=60000/1001:duration={SECONDS}",
            "-i", source, "-filter_complex",
-           f"[0:v]setsar=8/9[v];[1:a]asetpts=N/SR/TB,atrim=start_sample={TRIM}:"
+           f"[0:v]setsar=8/9,{vup.COLOR_LABEL_FILTER}[v];[1:a]asetpts=N/SR/TB,atrim=start_sample={TRIM}:"
            f"end_sample={TRIM + SECONDS * RATE},asetpts=N/SR/TB[a]",
            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast",
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", master)

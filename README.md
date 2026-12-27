@@ -24,16 +24,21 @@ in these guides.
 
 ## Requirements and installation
 
+This version is for Ubuntu 26.04, with FFmpeg 8. For Ubuntu 22.04, with FFmpeg
+4.4 and Python 3.10 or 3.11, or for an older graphics card such as a GTX 1060,
+use the
+[ubuntu-22.04 branch](https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS/tree/ubuntu-22.04).
+
 Use Linux with GNU command-line tools, Bash, an NVIDIA graphics processor
 (GPU) supporting CUDA, NVIDIA's platform for running calculations on that
-processor, and **Python 3.10 or 3.11** (Ubuntu 22.04) or **3.14** (Ubuntu 26.04).
-The pinned dependencies (fixed package versions) have no tested set for Python
-3.12 or 3.13. Ubuntu 26.04 has no package for GPAC's `MP4Box`, which the
-pipeline needs; build it first as [INSTALL.md](INSTALL.md#1-system-tools) describes.
+processor, and **Python 3.14**, which Ubuntu 26.04 provides. The pinned
+dependencies (fixed package versions) are tested only with that Python.
+Ubuntu 26.04 has no package for GPAC's `MP4Box`, which the pipeline needs;
+build it first as [INSTALL.md](INSTALL.md#1-system-tools) describes.
 Run commands from the repository root.
 
 ```bash
-git clone https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
+git clone -b ubuntu-26.04 https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
 cd Real-ESRGAN-Digital8-Hi8-VHS
 dev_tools/setup_env.sh --system-deps
 source venv/bin/activate
@@ -44,7 +49,7 @@ restoration library, downloads model weights (files holding the AI's learned
 settings), and runs an isolated GPU smoke test (a small end-to-end processing
 check). System package installation uses `sudo`;
 omit `--system-deps` if the packages are already installed. Use `--python` to
-select another supported interpreter, such as `python3.11`. See [INSTALL.md](INSTALL.md) for manual
+select a Python 3.14 that is not the system `python3`. See [INSTALL.md](INSTALL.md) for manual
 installation, supported configurations, and troubleshooting.
 
 ## Prepare and upscale one capture
