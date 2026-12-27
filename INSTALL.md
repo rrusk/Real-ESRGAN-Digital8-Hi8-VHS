@@ -1,7 +1,11 @@
 # Installation
 
+These instructions are for Ubuntu 22.04, with FFmpeg 4.4. This version does not
+run on Ubuntu 26.04, whose FFmpeg 8 lacks a filter it uses; there, use the
+[ubuntu-26.04 branch](https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS/tree/ubuntu-26.04) and its own instructions.
+
 The supported pipeline environment is Linux with GNU command-line tools, Bash,
-Python **3.10 or 3.11** (Ubuntu 22.04) or **3.14** (Ubuntu 26.04), and an NVIDIA
+Python **3.10** (Ubuntu 22.04's own), **3.11** or **3.14**, and an NVIDIA
 GPU with a working CUDA driver. Each of these Pythons has its own pinned NumPy
 and OpenCV; see [Python package sets](#python-package-sets). Python 3.12 and 3.13
 have none, and setup refuses them. Commands below run from the repository root.
@@ -26,8 +30,7 @@ checks basic processing. `venv/` is a virtual environment keeping this
 project's Python packages separate; `source venv/bin/activate` selects it for
 commands in the current terminal. Setup stops on failure.
 
-The system `python3` of Ubuntu 22.04 (3.10) and of Ubuntu 26.04 (3.14) is
-supported. Elsewhere, select a supported interpreter with `--python`, for example
+The system `python3` of Ubuntu 22.04 (3.10) is supported. Elsewhere, select a supported interpreter with `--python`, for example
 `--python python3.11`. An
 existing environment uses its own interpreter; `--force` recreates it with the
 selected interpreter after checking that it is safe to remove. Unsupported
@@ -84,7 +87,7 @@ and model weights.
 | Python | NumPy | OpenCV (`opencv-python`) | System `python3` of |
 |---|---|---|---|
 | 3.10 or 3.11 | 1.25.0 | 4.9.0.80 | Ubuntu 22.04 (3.10) |
-| 3.14 | 2.5.5 | 5.1.0.95 | Ubuntu 26.04 |
+| 3.14 | 2.5.5 | 5.1.0.95 | none in 22.04 |
 
 NumPy 1.25 has no Python 3.14 build, so Python 3.14 uses NumPy 2. Python 3.12
 and 3.13 have no validated set; setup and `setup.py` refuse them.
@@ -99,8 +102,7 @@ build and the RTX 4060 Ti configuration above. That covered verification, the
 GPU smoke test, the Python and shell test suites, and a 30-second Hi8 capture
 prepared and then upscaled with the `hi8dv` profile in three chunks. The master
 and the upscale matched those made with Python 3.10, frame for frame and packet
-for packet. Ubuntu 26.04 itself, with its FFmpeg 8 and a source-built MP4Box,
-has not been exercised.
+for packet.
 
 ## Manual installation
 
@@ -114,14 +116,8 @@ sudo apt install ffmpeg python3-venv python3-pip curl jq mkvtoolnix gpac
 sudo apt install mediainfo  # optional: faster CRF inspection
 ```
 
-Ubuntu 26.04 has no `gpac` package, and GPAC's own APT repository had no 26.04
-suite when checked in December 2026. There, leave `gpac` out of the command
-above and build `MP4Box` with GPAC's
-[minimal static build](https://wiki.gpac.io/Build/build/GPAC-Build-Guide-for-Linux/#mp4box-gpac-only-minimal-static-build),
-which needs only build tools and `zlib1g-dev`; its `sudo make install` puts
-`MP4Box` on `PATH`. `setup_env.sh --system-deps` leaves `gpac` out by itself
-where the release has none. The pipeline has been exercised only with Ubuntu
-22.04's GPAC 2.0, so run the test suites after installing another build.
+The pipeline has been exercised only with Ubuntu 22.04's GPAC 2.0, so run the
+test suites after installing another build.
 
 Required commands are `ffmpeg`, `ffprobe`, `python3`, `curl`, `jq`, `mkvmerge`
 and `MP4Box`. `mediainfo` is optional because CRF checks have a byte-scan
@@ -131,7 +127,7 @@ fallback. Model-comparison grids also need FFmpeg's `drawtext` filter.
 
 Choose a supported interpreter: Python 3.10, 3.11 or 3.14, at the releases
 [Python package sets](#python-package-sets) gives. The system `python3` of an
-updated Ubuntu 22.04 or of 26.04 is one. For example:
+updated Ubuntu 22.04 is one. For example:
 
 ```bash
 python3 -m venv venv
@@ -220,7 +216,6 @@ pipeline. The binary is a separate project; see its
 | Unsupported Python | Select Python 3.10, 3.11 or 3.14 with setup's `--python` option. |
 | Interpreter lacks tarfile extraction filters | Update to Python 3.10.12, 3.11.4 or later (on Ubuntu 22.04, `sudo apt upgrade`), or select another with `--python`. |
 | BasicSR build stops with `KeyError: '__version__'` | Build it with `python dev_tools/install_basicsr.py`, not with pip directly. |
-| `MP4Box` missing on Ubuntu 26.04 | Build it from GPAC source; see [System tools](#1-system-tools). |
 | Missing `torchvision.transforms.functional_tensor` | Run `python dev_tools/patch_basicsr.py` inside the environment. |
 | SciPy deprecated-import warning from BasicSR | Rerun the same patch script for its SciPy import repair. |
 | Cannot import `realesrgan` | Run the editable install from the repository root. |

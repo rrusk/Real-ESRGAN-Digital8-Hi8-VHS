@@ -214,6 +214,17 @@ The master's container comment records the same information, so it stays with
 the file: `audio: ... silence appended under the last pictures, which have no
 audio in the source`.
 
+Raw DV (`.dv`) stores each picture's sound with that picture. The number of samples varies
+slightly, and over a tape it often averages just under 48,000 a second. Joined
+end to end at exactly that rate, the sound of a two-hour tape could finish
+about a third of a second before the picture. Preparation therefore keeps
+every DV sample, adds none, and spreads the timestamps evenly over the
+pictures. It does not resample. The plan records the greatest distance this
+leaves between a picture and its sound as `dv_sound_to_picture_max_seconds`.
+A DV picture without its sound is refused, and the message gives its position.
+DV inside another container is treated like any other source: its audio is a
+separate stream there, so a late start is kept and a gap is refused.
+
 No picture is removed; only audio is trimmed or filled. Internal audio
 timestamp discontinuities cause preparation to fail and should be corrected
 upstream.

@@ -24,16 +24,19 @@ in these guides.
 
 ## Requirements and installation
 
+This version is for Ubuntu 22.04, with FFmpeg 4.4. It does not run on Ubuntu
+26.04, whose FFmpeg 8 lacks a filter it uses; there, use the
+[ubuntu-26.04 branch](https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS/tree/ubuntu-26.04).
+
 Use Linux with GNU command-line tools, Bash, an NVIDIA graphics processor
 (GPU) supporting CUDA, NVIDIA's platform for running calculations on that
-processor, and **Python 3.10 or 3.11** (Ubuntu 22.04) or **3.14** (Ubuntu 26.04).
+processor, and **Python 3.10** (Ubuntu 22.04's own), **3.11** or **3.14**.
 The pinned dependencies (fixed package versions) have no tested set for Python
-3.12 or 3.13. Ubuntu 26.04 has no package for GPAC's `MP4Box`, which the
-pipeline needs; build it first as [INSTALL.md](INSTALL.md#1-system-tools) describes.
+3.12 or 3.13.
 Run commands from the repository root.
 
 ```bash
-git clone https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
+git clone -b ubuntu-22.04 https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
 cd Real-ESRGAN-Digital8-Hi8-VHS
 dev_tools/setup_env.sh --system-deps
 source venv/bin/activate

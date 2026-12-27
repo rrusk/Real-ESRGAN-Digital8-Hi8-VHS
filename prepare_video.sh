@@ -610,22 +610,21 @@ elif [[ -z "$AUDIO_FORMAT" && "$IS_DV_SOURCE" == true ]]; then
     # Neither a -c copy remux nor increased -probesize/-analyzeduration helps:
     # the AVI demuxer commits its output stream mapping before the late audio
     # chunk is discovered during linear frame reading, so audio:0kB results
-    # regardless. The fix is to bypass the AVI container entirely by forcing
-    # '-f dv' (Step 2a below), which reads the raw DV bitstream directly and
-    # always exposes both video and audio. The encode pass then reads that temp
-    # file as ENCODE_INPUT. AAC is used for the same reason as the PCM branch
+    # regardless. Step 2a below instead copies the DV frames, which hold their
+    # own sound, into a raw DV file. The encode pass then reads that temp file
+    # as ENCODE_INPUT. AAC is used for the same reason as the PCM branch
     # above: reliable stream-level duration in the output file.
     if [[ "$FORCE_PCM" == true ]]; then
         AUDIO_PLAN="LOSSLESS (PCM assumed — DV/AVI remux + .mkv output, --pcm specified)"
         MASTER_EXT="mkv"
         echo -e "\n[INFO] --pcm specified: PCM audio preserved, output container switched to .mkv."
     else
-        AUDIO_PLAN="AAC 192k (PCM assumed — DV source with no audio in AVI index; -f dv remux recovers audio)"
+        AUDIO_PLAN="AAC 192k (PCM assumed — DV source with no audio in AVI index; recovered from the DV frames)"
     fi
     DV_AUDIO_REMUX_NEEDED=true
     echo -e "\n[INFO] DV source: no audio stream found by ffprobe, but DV always carries"
     echo "       PCM audio in the bitstream. Assuming PCM present (malformed AVI index)."
-    echo "       A raw DV demux pass (-f dv) will recover the audio before encoding."
+    echo "       It will be recovered from the DV frames before encoding."
 elif [[ "$AUDIO_FORMAT" == aac ]]; then
     AUDIO_PLAN="LOSSLESS (Bitstream copy of AAC)"
 elif [[ -z "$AUDIO_FORMAT" ]]; then
@@ -794,11 +793,10 @@ if [[ -n "$FFMPEG_LOGLEVEL" ]]; then
 fi
 
 # ENCODE_INPUT is normally the original source file. When DV_AUDIO_REMUX_NEEDED
-# is set (malformed AVI index hides the audio stream), we first extract the raw
-# DV bitstream using '-f dv' (Step 2a). The DV demuxer reads DIF blocks directly,
-# bypassing the broken AVI container headers entirely, and always exposes both
-# video and audio streams. The resulting temp MKV is used as ENCODE_INPUT so that
-# -c:a copy in the deinterlace encode has an actual audio stream to copy.
+# is set (malformed AVI index hides the audio stream), Step 2a first copies the
+# DV frames out of the AVI, unchanged, into a raw .dv file. A DV frame carries its
+# own sound, so FFmpeg reads both streams from that file, and the audio timing
+# check can rely on each picture holding its sound.
 # The temp file is removed on exit via trap.
 ENCODE_INPUT="$SOURCE_INPUT"
 REMUX_TMPFILE=""
@@ -811,16 +809,15 @@ cleanup_preparation() {
 }
 trap cleanup_preparation EXIT
 if [[ "$DV_AUDIO_REMUX_NEEDED" == true ]]; then
-    REMUX_TMPFILE=$(mktemp --suffix=.mkv)
-    echo -e "\n--- Step 2a: Raw DV demux to recover hidden audio stream ---"
-    echo "  > Reading $SOURCE_INPUT as raw DV bitstream (-f dv) → $REMUX_TMPFILE"
-    # -f dv forces the DV bitstream demuxer, bypassing the AVI container.
-    # The DV demuxer reads audio directly from the DIF blocks, so it is
-    # unaffected by the missing AVI index entry. -nostdin: see the ffmpeg
-    # argument notes before the master encode.
-    ffmpeg -nostdin -y -f dv -i "$SOURCE_INPUT" -c copy "$REMUX_TMPFILE"
+    REMUX_TMPFILE=$(mktemp --suffix=.dv)
+    echo -e "\n--- Step 2a: Copying the DV frames out of the AVI to recover their sound ---"
+    echo "  > $SOURCE_INPUT → $REMUX_TMPFILE"
+    # -f rawvideo writes the frames' own bytes one after another, which is what
+    # a raw DV file is. -nostdin: see the ffmpeg argument notes before the
+    # master encode.
+    ffmpeg -nostdin -y -i "$SOURCE_INPUT" -map 0:v:0 -c copy -f rawvideo "$REMUX_TMPFILE"
     ENCODE_INPUT="$REMUX_TMPFILE"
-    echo "  > Raw DV demux complete."
+    echo "  > DV frames copied."
 fi
 
 # Remove temp file on exit (normal, error, or signal).
@@ -850,6 +847,8 @@ if not p['audio_present']:
     print('No audio track')
 else:
     operation = 'stream copy' if p['copy'] else 'sample-aligned encode'
+    if 'dv_pictures' in p:
+        operation = 'every DV sample kept, timed to its pictures'
     print(f"{p['output_codec']} ({operation}); trim {p['trim_samples']} samples, "
           f"prepend {p['pad_samples']} and append {p['tail_pad_samples']} silence samples "
           f"at {p['sample_rate']} Hz")

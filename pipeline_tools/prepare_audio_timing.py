@@ -4,8 +4,15 @@
 Input audio must already be continuous. Timing correction here is limited to
 trimming leading samples, adding leading silence, and making the audio span
 exactly the pictures: an overrun is clipped and a source whose audio ends
-before its last picture is padded with trailing silence. No asynchronous
-resampling or interior gap repair is used.
+before its last picture is padded with trailing silence.
+
+Raw DV stores each picture's sound with that picture, in a number of samples that
+need not average the nominal rate. Those samples are kept as they are, and
+their timestamps are spread evenly over the pictures, so the sound stays with
+its pictures instead of running ahead of them. A DV picture without its sound
+is refused.
+
+No resampling or interior gap repair is used.
 """
 import argparse
 from fractions import Fraction
@@ -26,7 +33,8 @@ def metadata(path):
 
 def picture_bounds(path, meta):
     video = next(s for s in meta['streams'] if s['codec_type'] == 'video')
-    entries = 'frame=best_effort_timestamp_time,pkt_duration_time'
+    # FFmpeg 4.4 names a frame's duration pkt_duration_time, FFmpeg 8 duration_time.
+    entries = 'frame=best_effort_timestamp_time,duration_time,pkt_duration_time'
     first_frames = probe(path, '-select_streams', 'v:0', '-read_intervals', '%+#128',
                          '-show_frames', '-show_entries', entries)['frames']
     if not first_frames or 'best_effort_timestamp_time' not in first_frames[0]:
@@ -39,7 +47,9 @@ def picture_bounds(path, meta):
     # Seeking even to the first picture can land on a later MPEG-2 GOP and
     # reconstruct a different timeline when PES timestamps are sparse. If the
     # tail window starts at the beginning, decode from there without seeking.
-    tail_options = ('-read_intervals', f'{float(seek):.6f}%') if seek > first else ()
+    # The interval ends an hour past its start, so it always reaches the end of
+    # the file: FFmpeg 8 reads nothing for an interval without an end.
+    tail_options = ('-read_intervals', f'{float(seek):.6f}%+3600') if seek > first else ()
     tail = probe(path, '-select_streams', 'v:0', *tail_options,
                  '-show_frames', '-show_entries', entries)['frames']
     rate = Fraction(video['r_frame_rate'])
@@ -50,7 +60,7 @@ def picture_bounds(path, meta):
     # follows the last.
     ends = []
     for f in tail:
-        length = Fraction(f.get('pkt_duration_time') or str(1 / rate))
+        length = Fraction(f.get('duration_time') or f.get('pkt_duration_time') or str(1 / rate))
         if 'best_effort_timestamp_time' in f:
             ends.append(Fraction(f['best_effort_timestamp_time']) + length)
         elif ends:
@@ -60,29 +70,81 @@ def picture_bounds(path, meta):
     return first, max(ends), rate
 
 
-def audio_frames(path, stream):
-    frames = probe(path, '-select_streams', 'a:0', '-show_frames', '-show_entries',
-                   'frame=best_effort_timestamp,nb_samples,sample_rate')['frames']
+def decoded_audio(path):
+    return probe(path, '-select_streams', 'a:0', '-show_frames', '-show_entries',
+                 'frame=best_effort_timestamp,nb_samples,pkt_pos')['frames']
+
+
+def dv_sound_by_picture(meta, stream, frames, video_rate):
+    """Samples stored with each picture of raw DV, or None for any other source.
+
+    Only raw DV is certain to hold each picture's sound inside that picture. In
+    a container the sound is a stream of its own, whose timestamps may place it
+    late or leave a gap, so it is checked like any other audio.
+    """
+    if meta['format']['format_name'] != 'dv':
+        return None
+    counts = [int(f.get('nb_samples', 0)) for f in frames]
+    nominal = int(stream['sample_rate']) / video_rate
+    # The DV formats allow a picture about 1.3% either side of the nominal count.
+    usual = [abs(n - nominal) <= nominal * Fraction(3, 200) for n in counts]
+    size = {Fraction(30000, 1001): 120000, Fraction(25): 144000}.get(video_rate)
+    if size is None:
+        raise ValueError(f'unsupported raw DV picture rate {video_rate}')
+    pictures = int(meta['format']['size']) // size
+    held = [int(f['pkt_pos']) // size for f in frames]
+    missing = sorted(set(range(pictures)) - set(held))
+    if missing:
+        raise ValueError(f'{len(missing)} DV pictures have no sound, the first at '
+                         f'{float(missing[0] / video_rate):.3f}s (picture {missing[0]}); repair the input first')
+    if len(held) != pictures:
+        raise ValueError(f'{len(held)} blocks of DV sound for {pictures} pictures')
+    if not all(usual):
+        odd = usual.index(False)
+        raise ValueError(f'DV picture {odd} at {float(odd / video_rate):.3f}s holds {counts[odd]} samples, '
+                         f'not about {float(nominal):.0f}; its audio format differs from the start of the tape')
+    return counts
+
+
+def dv_spread_error(counts, video_rate):
+    """Greatest distance between a picture and its sound once spread evenly."""
+    per_sample = Fraction(len(counts), sum(counts)) / video_rate
+    held = 0
+    worst = Fraction(0)
+    for picture, count in enumerate(counts):
+        worst = max(worst, abs(held * per_sample - picture / video_rate))
+        held += count
+    return worst
+
+
+def audio_frames(frames, stream, stretch=Fraction(1)):
+    """Check the decoded audio against its sample clock and return its extent.
+
+    stretch is the time each sample takes, relative to the nominal rate.
+    """
     rate = int(stream['sample_rate'])
     tb = Fraction(stream['time_base'])
-    # Raw DV labels audio in video-frame ticks; MKV labels it in milliseconds.
-    # Sample counts provide the finer clock, but comparison must respect the
-    # precision actually available in the container's timestamps.
+    # MKV labels audio in milliseconds. Sample counts provide the finer clock,
+    # but comparison must respect the precision actually available in the
+    # container's timestamps.
     tolerance = max(tb, Fraction(1, rate)) + Fraction(1, 1000000)
+    if stretch != 1:
+        # FFmpeg stretches the timestamp of each DV picture's block of samples,
+        # rounded to a sample. Within a block, samples run at the nominal rate.
+        # A block is never longer than one picture at 25 a second.
+        tolerance += Fraction(1, rate) + abs(stretch - 1) / 25
     count = 0
     first = None
     previous = None
     for frame in frames:
         if 'best_effort_timestamp' not in frame or int(frame.get('nb_samples', 0)) <= 0:
             raise ValueError('audio frame has missing timestamp or sample count')
-        if int(frame.get('sample_rate', rate)) != rate:
-            raise ValueError('audio sample rate changes inside the recording')
         pts = int(frame['best_effort_timestamp']) * tb
         if first is None:
             first = pts
         if previous is not None and pts <= previous:
             raise ValueError(f'non-increasing audio timestamps at {float(pts):.6f}s')
-        deviation = pts - first - Fraction(count, rate)
+        deviation = pts - first - count * stretch / rate
         if abs(deviation) > tolerance:
             raise ValueError(f'discontinuous audio at {float(pts):.6f}s: '
                              f'{float(deviation):+.6f}s from the sample clock; repair the input first')
@@ -113,7 +175,12 @@ def plan(args):
     if audio is None:
         result.update(audio_present=False, ffmpeg_audio_args=['-an'])
         return result
-    first, count, rate, tolerance = audio_frames(args.input, audio)
+    frames = decoded_audio(args.input)
+    full_span = end - start
+    by_picture = dv_sound_by_picture(meta, audio, frames, video_rate)
+    if by_picture:
+        return plan_dv_sound(args, result, audio, by_picture, full_span, video_rate)
+    first, count, rate, _ = audio_frames(frames, audio)
     shift = rounded((first - start) * rate)
     trim, pad = max(0, -shift), max(0, shift)
     picture_samples = rounded(span * rate)
@@ -156,6 +223,36 @@ def plan(args):
     return result
 
 
+def plan_dv_sound(args, result, audio, by_picture, full_span, video_rate):
+    """Keep every DV sample and spread the timestamps over the pictures."""
+    rate = int(audio['sample_rate'])
+    count = sum(by_picture)
+    worst = dv_spread_error(by_picture, video_rate)
+    if worst > 1 / video_rate:
+        raise ValueError(f'DV sound cannot be spread evenly: it would be {float(worst) * 1000:.1f} ms '
+                         'from its picture, more than one picture')
+    span = Fraction(result['picture_span_seconds'])
+    stretch = full_span * rate / count
+    kept = rounded(count * span / full_span)
+    codec = audio['codec_name']
+    preserve_pcm = args.pcm and codec.startswith('pcm_')
+    # asetpts evaluates in double precision, whose rounding here is a tiny
+    # fraction of one sample.
+    audio_args = ['-af', f'asetpts=N/SR/TB,atrim=end_sample={kept},'
+                  f'asetpts=N*{stretch.numerator}/{stretch.denominator}/SR/TB',
+                  '-c:a', codec if preserve_pcm else 'aac']
+    if not preserve_pcm:
+        audio_args += ['-b:a', '192k']
+    result.update(audio_present=True, source_audio_start_seconds='0', source_offset_seconds='0',
+                  source_samples=count, sample_rate=rate, trim_samples=0, pad_samples=0,
+                  tail_pad_samples=0, expected_samples=kept, picture_samples=rounded(span * rate),
+                  timestamp_stretch=str(stretch), dv_pictures=len(by_picture),
+                  dv_sound_to_picture_max_seconds=str(worst),
+                  output_codec=codec if preserve_pcm else 'aac', copy=False,
+                  ffmpeg_audio_args=audio_args)
+    return result
+
+
 def verify(args):
     planned = json.loads(Path(args.plan).read_text())
     meta = metadata(args.output)
@@ -172,7 +269,8 @@ def verify(args):
         return dict(verified=True, audio_present=False)
     if audio is None:
         raise ValueError('master lost its audio stream')
-    first, count, rate, tolerance = audio_frames(args.output, audio)
+    first, count, rate, tolerance = audio_frames(decoded_audio(args.output), audio,
+                                                 Fraction(planned.get('timestamp_stretch', 1)))
     if rate != planned['sample_rate']:
         raise ValueError('master audio sample rate differs from the plan')
     if audio['codec_name'] != planned['output_codec']:

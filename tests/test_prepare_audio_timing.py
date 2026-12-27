@@ -44,6 +44,25 @@ def strip_video_timestamps(path):
     path.write_bytes(data)
 
 
+def edit_dv_sound(path, samples=None, silent_picture=None):
+    """Change how many samples each NTSC DV picture says it holds, or drop one's sound.
+
+    Each of a picture's ten 12000-byte sequences has a copy of its audio source
+    pack, and FFmpeg takes the first it finds. The low six bits of a pack's
+    second byte count the samples above the format's minimum.
+    """
+    data = bytearray(path.read_bytes())
+    for picture in range(len(data) // 120000):
+        for sequence in range(10):
+            pack = picture * 120000 + sequence * 12000 + (483 if sequence % 2 else 4323)
+            assert data[pack] == 0x50, f'no audio source pack in picture {picture}'
+            if samples:
+                data[pack + 1] = data[pack + 1] & 0xC0 | samples - 1580
+            if picture == silent_picture:
+                data[pack:pack + 5] = b'\xff' * 5
+    path.write_bytes(data)
+
+
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools required')
 class PreparationAudioTests(unittest.TestCase):
     def setUp(self):
@@ -154,6 +173,85 @@ class PreparationAudioTests(unittest.TestCase):
         self.assertEqual(plan['pad_samples'], 0)
         self.assertEqual(self.pcm(source), self.pcm(master))
 
+    def check_dv_sound_stays_with_pictures(self, samples, *opts):
+        # Every sample is kept, none is added, and the last one still ends
+        # with the last picture although the count is not the nominal one.
+        from fractions import Fraction
+        source = self.media(duration=6, dv=True)
+        edit_dv_sound(source, samples=samples)
+        pictures = source.stat().st_size // 120000
+        self.assertGreater(abs(samples * pictures / 48000 - pictures * 1001 / 30000), 0.033)
+        master, plan, report = self.prepare(source, *opts)
+        self.assertEqual(plan['dv_pictures'], pictures)
+        self.assertEqual(plan['expected_samples'], samples * pictures)
+        self.assertEqual(plan['tail_pad_samples'], 0)
+        self.assertNotIn('SILENCE', self.output)
+        stream, = [s for s in timing.metadata(master)['streams'] if s['codec_type'] == 'audio']
+        frames = timing.decoded_audio(master)
+        held = 0
+        for frame in frames:
+            shown = int(frame['best_effort_timestamp']) * Fraction(stream['time_base'])
+            self.assertLess(abs(shown - Fraction(held, samples) * Fraction(1001, 30000)), 0.0015)
+            held += int(frame['nb_samples'])
+        self.assertEqual(held - report['trailing_padding_samples'], samples * pictures)
+        return source, master
+
+    def test_dv_with_fewer_samples_keeps_sound_with_its_pictures(self):
+        self.check_dv_sound_stays_with_pictures(1590)
+
+    def test_dv_with_more_samples_keeps_sound_with_its_pictures(self):
+        self.check_dv_sound_stays_with_pictures(1613)
+
+    def test_dv_pcm_with_fewer_samples_is_unchanged(self):
+        source, master = self.check_dv_sound_stays_with_pictures(1590, '--pcm')
+        self.assertEqual(self.pcm(source), self.pcm(master))
+
+    def test_dv_picture_without_sound_is_refused(self):
+        source = self.media(duration=2, dv=True)
+        edit_dv_sound(source, samples=1601, silent_picture=30)
+        result = self.prepare(source, success=False)
+        self.assertIn('1 DV pictures have no sound, the first at 1.001s (picture 30)',
+                      result.stdout + result.stderr)
+
+    def dv_in_mkv(self, audio_filter):
+        """DV pictures with one block of PCM each, timed by audio_filter."""
+        raw = self.media(duration=3, dv=True)
+        source = self.d / 'boxed.mkv'
+        subprocess.run(['ffmpeg', '-y', '-v', 'error', '-i', str(raw), '-map', '0:v', '-map', '0:a',
+                        '-c:v', 'copy', '-af', audio_filter, '-c:a', 'pcm_s16le', str(source)], check=True)
+        meta = timing.metadata(source)
+        self.assertEqual(len(timing.decoded_audio(source)), raw.stat().st_size // 120000)
+        self.assertEqual(meta['streams'][0]['codec_name'], 'dvvideo')
+        raw.unlink()
+        return source
+
+    def test_late_audio_beside_dv_pictures_stays_late(self):
+        # One audio block per picture does not make a container's audio belong
+        # to its pictures: this one starts 200 ms after them.
+        source = self.dv_in_mkv('asetpts=PTS+0.2/TB')
+        master, plan, _ = self.prepare(source, '--pcm')
+        self.assertNotIn('dv_pictures', plan)
+        self.assertAlmostEqual(plan['pad_samples'], 9600, delta=48)
+        expected = (bytes(plan['pad_samples'] * 4) + self.pcm(source))[:plan['expected_samples'] * 4]
+        self.assertEqual(self.pcm(master), expected)
+
+    def test_gap_in_audio_beside_dv_pictures_is_refused(self):
+        for gap in ('0.2', '0.02'):
+            with self.subTest(gap=gap):
+                source = self.dv_in_mkv(f'asetpts=PTS+gte(T\\,1)*{gap}/TB')
+                result = self.prepare(source, success=False)
+                self.assertIn('discontinuous audio', result.stdout + result.stderr)
+
+    def test_sound_hidden_in_avi_is_recovered_from_the_dv_frames(self):
+        raw = self.media(duration=2, dv=True)
+        edit_dv_sound(raw, samples=1590)
+        source = self.d / 'hidden.avi'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(raw), '-map', '0:v', '-c', 'copy', str(source)], check=True)
+        self.assertEqual([s['codec_type'] for s in timing.metadata(source)['streams']], ['video'])
+        master, plan, _ = self.prepare(source, '--pcm')
+        self.assertEqual(plan['dv_pictures'], raw.stat().st_size // 120000)
+        self.assertEqual(self.pcm(raw), self.pcm(master))
+
     def test_open_gop_mpeg2_with_unstamped_final_picture(self):
         # A DVD program cut at an open GOP, as the trimmed disc MPGs are. Its
         # two leading B-frames are packets that decode to nothing, and its
@@ -218,6 +316,17 @@ class PreparationAudioTests(unittest.TestCase):
         master, plan, _ = self.prepare(self.media(duration=31, video_delay=0.12), '--test', '--pcm')
         self.assertEqual(plan['expected_samples'], 30 * 48000)
         self.assertEqual(len(self.pcm(master)), 30 * 48000 * 2)
+
+
+class DvSpreadTests(unittest.TestCase):
+    def test_error_is_the_greatest_distance_from_any_picture(self):
+        from fractions import Fraction
+        rate = Fraction(30000, 1001)
+        self.assertEqual(timing.dv_spread_error([1601] * 100, rate), 0)
+        # Ten pictures 16 samples short, then ten 16 over: the sound is
+        # furthest from its picture where the two halves meet.
+        self.assertEqual(timing.dv_spread_error([1584] * 10 + [1616] * 10, rate),
+                         Fraction(160, 1600) / rate)
 
 
 class RoundingTests(unittest.TestCase):
