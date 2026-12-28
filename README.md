@@ -38,7 +38,7 @@ build it first as [INSTALL.md](INSTALL.md#1-system-tools) describes.
 Run commands from the repository root.
 
 ```bash
-git clone -b ubuntu-26.04 https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
+git clone https://github.com/rrusk/Real-ESRGAN-Digital8-Hi8-VHS.git
 cd Real-ESRGAN-Digital8-Hi8-VHS
 dev_tools/setup_env.sh --system-deps
 source venv/bin/activate
