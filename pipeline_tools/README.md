@@ -60,6 +60,71 @@ capture whose day video was never produced. It reports missing day videos,
 chapter-name differences and duration mismatches. With no arguments it selects
 the newest run.
 
+## Diagnose GPU transfer throughput
+
+`pcie_transfer_diagnostic.py` measures CPU-to-GPU (HtoD) and GPU-to-CPU (DtoH)
+transfers while sampling PCIe link speed and lane width. Use it when a driver
+update or an unexpectedly low link speed raises a performance question. Stop
+other GPU work before testing. This is a standalone diagnostic; the pipeline
+does not run it automatically.
+
+From the repository root:
+
+```bash
+python3 pipeline_tools/pcie_transfer_diagnostic.py --help
+python3 pipeline_tools/pcie_transfer_diagnostic.py | tee /tmp/pcie-baseline.txt
+```
+
+When started outside a virtual environment, the tool automatically re-executes
+with the repository's `venv/bin/python` if present. No manual activation is
+needed. An explicitly selected other virtual environment is respected. If no
+repository venv exists, the current interpreter must provide CUDA-enabled
+PyTorch. Help and version work without loading PyTorch or switching environments.
+
+No separate CUDA development toolkit, `nvcc`, or `nvidia-smi` is needed. The
+defaults use 256 MiB buffers, three warmup copies,
+and two trials with at least three timed seconds per direction (about 12
+seconds plus initialization, warmup and verification). It uses about 512 MiB
+of pinned host memory and 256 MiB of GPU memory, plus PyTorch/CUDA overhead.
+The entire returned buffer is verified after each GPU-to-CPU measurement,
+outside the timed interval. The tool changes no GPU or driver settings.
+
+To adjust the test or select another visible CUDA device:
+
+```bash
+python3 pipeline_tools/pcie_transfer_diagnostic.py \
+    --device 0 --buffer-mib 256 --seconds 5 --trials 3
+```
+
+Device indices respect `CUDA_VISIBLE_DEVICES`. The PCI address is detected
+from the selected CUDA context rather than assumed to be `01:00.0`. Linux
+sysfs supplies current and maximum link information; if unavailable, the
+tool warns and still measures throughput.
+
+The default report shows the GPU, driver, maximum link, and a table of each
+trial's direction, GB/s, and observed link generations and lane widths. Link
+sample counts are shown in parentheses. Data verification is reported at the end.
+
+For machine-readable output, add `--json`:
+
+```bash
+python3 pipeline_tools/pcie_transfer_diagnostic.py --json | tee /tmp/pcie-baseline.jsonl
+```
+
+This writes one JSON object per line: environment details, each transfer's
+`GB_per_second` and `link_samples`, then a completion record. Notices and errors
+go to stderr in both modes. GB/s uses decimal bytes, whereas buffer sizes use
+binary MiB. Timing includes Python,
+synchronization and link-sampling overhead, so it is a practical comparison
+rather than a guaranteed peak-bandwidth measurement. Nonzero exit status
+indicates an error; the final completion record confirms successful verification.
+
+A low link speed at idle alone is not evidence of a fault. Compare the link
+under sustained transfers against its maximum and repeat an identical test
+after a suspected change. This does not measure inference FPS. For a dedicated
+benchmark, [NVIDIA nvbandwidth](https://github.com/NVIDIA/nvbandwidth) provides
+CPU/GPU copy-engine tests; it requires a CUDA development toolkit to build.
+
 ## Output directories and internal helpers
 
 The [output and resume guide](../pipeline_docs/storage-layout.md) describes the

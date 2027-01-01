@@ -284,7 +284,7 @@ See [installation](INSTALL.md#optional-rife-interpolation) for the binary.
 | [Audio and picture timing](pipeline_docs/av-timing.md) | Source offsets, AAC delay, chunking, MP4 edit windows and validation limits |
 | [Outputs and resume](pipeline_docs/storage-layout.md) | Find results, resume work, copy and verify a finished run |
 | [DV filtering](pipeline_docs/dv_profile.md) | Profile parameters and tradeoffs |
-| [Pipeline tools](pipeline_tools/README.md) | Probing, audits and repair utilities |
+| [Pipeline tools](pipeline_tools/README.md) | Probing, audits, GPU transfer diagnostics and repair utilities |
 | [Model comparisons](ai_model_tests/README.md) | Controlled clips and comparison grids |
 | [Contributing](docs/CONTRIBUTING.md) | Development checks and pull requests |
 
