@@ -7,7 +7,7 @@
 #                 capture's file name by capture_names_lib.sh, the table
 #                 prepare_tape_capture.sh uses too: hi8* is mask 8 and hi8dv,
 #                 vhs* mask 8 and vhsdv, and so on. A name it doesn't know is
-#                 refused.
+#                 refused. --profile replaces the profile and leaves the mask.
 #   preparation   bwdif mode=1 (the default, field-rate ~60fps), AAC 192k in
 #                 MP4. Deliberately not --pcm: PCM forces MKV, and ffprobe then
 #                 reports N/A for its stream duration, which the pipeline's
@@ -31,7 +31,12 @@ set -euo pipefail
 # such as `| tee`, where it would otherwise hold 8 KB at a time.
 export PYTHONUNBUFFERED=1
 
-VERSION="1.1.0"
+VERSION="1.2.0"
+
+# The profiles video_upscale_pipeline.py accepts. Checked here so that a
+# misspelt one is refused at launch instead of after preparation.
+PROFILES=(balanced aggressive halo dv hi8dv
+          vhsdv vhsdv_nosharp vhsdv_lightdenoise vhsdv_composite)
 
 # Schema of state/enhance_tape.json. Bumped when its field set changes:
 # version 2 replaced archival/distribution_crf with a single crf.
@@ -60,6 +65,13 @@ Arguments:
                         conventions below.
 
 Options:
+  --profile NAME        Use this pipeline profile instead of the one the
+                        capture's name implies, for example vhsdv_composite
+                        for a VHS tape captured through composite. The mask
+                        still follows the name. The run records the profile,
+                        so --resume needs no --profile.
+                        One of: balanced, aggressive, halo, dv, hi8dv, vhsdv,
+                        vhsdv_nosharp, vhsdv_lightdenoise, vhsdv_composite.
   --pin-chunks          Pass --chunk-duration 300 --chunk-threshold 300 to the
                         pipeline instead of letting it autotune. Pin it when
                         comparing runs so the chunk boundaries match; available
@@ -101,6 +113,7 @@ EOF
 Examples:
   enhance_tape.sh hi8_capture01.dv
   enhance_tape.sh vhs_capture01.dv
+  enhance_tape.sh --profile vhsdv_composite vhs_capture01.dv
   enhance_tape.sh --pin-chunks --dry-run hi8_capture01.dv
   enhance_tape.sh --resume
 
@@ -108,6 +121,14 @@ Dependencies:
   prepare_video.sh, video_upscale_pipeline.py, the repository venv,
   capture_names_lib.sh (beside this script)
 EOF
+}
+
+known_profile() {
+    local name
+    for name in "${PROFILES[@]}"; do
+        [[ $1 == "$name" ]] && return 0
+    done
+    return 1
 }
 
 # The class a run of this profile is filed under in its manifest: the rule
@@ -174,7 +195,7 @@ main() {
     local source="" run="" pin_chunks=false dry_run=false
     local yes_prepare=false yes_upscale=false resume=false recipe_option=false
     local continuing=false mask="" profile="" why="" settings
-    local names
+    local profile_option="" names
     names="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/capture_names_lib.sh"
     [[ -f $names ]] || { printf '[ERROR] Missing: %s\n' "$names" >&2; exit 1; }
     # shellcheck source=capture_names_lib.sh
@@ -185,6 +206,10 @@ main() {
             -V|--version)  printf '%s %s\n' "${0##*/}" "$VERSION"; exit 0 ;;
             --run-dir)     (($# >= 2)) || usage_error "--run-dir requires a directory"
                            run=$2; shift 2 ;;
+            --profile)     (($# >= 2)) || usage_error "--profile requires a name"
+                           known_profile "$2" \
+                               || usage_error "unknown profile: $2 (choose from: ${PROFILES[*]})"
+                           profile_option=$2; recipe_option=true; shift 2 ;;
             --resume)      resume=true; shift ;;
             --pin-chunks)  pin_chunks=true; recipe_option=true; shift ;;
             --yes-upscale) yes_upscale=true; shift ;;
@@ -206,7 +231,7 @@ main() {
     done
     if $resume; then
         [[ -z $source ]] || usage_error "SOURCE cannot be supplied with --resume"
-        $recipe_option && usage_error "--resume uses the recorded recipe; do not pass --pin-chunks"
+        $recipe_option && usage_error "--resume uses the recorded recipe; do not pass --profile or --pin-chunks"
     else
         [[ -n $source ]] || usage_error "a source capture is required (or use --resume)"
         [[ -f $source ]] || { printf '[ERROR] Source not found: %s\n' "$source" >&2; exit 1; }
@@ -215,6 +240,10 @@ main() {
         source=$(realpath -- "$source")
         settings=$(capture_settings "$source") || { capture_name_refused "$source"; exit 1; }
         IFS=$'\t' read -r mask profile why <<<"$settings"
+        if [[ -n $profile_option && $profile_option != "$profile" ]]; then
+            why+="; profile $profile replaced by --profile"
+            profile=$profile_option
+        fi
         printf 'Capture:  %s\n' "$(basename -- "$source")"
         printf 'Settings: mask %s, profile %s  (%s)\n' "$mask" "$profile" "$why"
     fi

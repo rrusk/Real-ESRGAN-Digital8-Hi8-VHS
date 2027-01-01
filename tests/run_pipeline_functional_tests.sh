@@ -1715,6 +1715,66 @@ t_tape_names_choose_mask_and_profile() {
     [[ ! -e $preservation ]] || { echo "a refused capture left something behind:"; find "$preservation"; return 1; }
 }
 
+# --profile replaces the profile the name implies and nothing else, accepts
+# exactly the pipeline's profiles, and makes a different job of the capture.
+t_tape_profile_option_replaces_the_named_profile() {
+    local py d="$TMPROOT/tape-profile" preservation source out rc profile run
+    py=$(pipeline_python) || { echo "no python3"; return 77; }
+    preservation="$d/VideoPreservation"
+    local -a enhance=(env VIDEO_PRESERVATION_ROOT="$preservation" "$ROOT/examples/enhance_tape.sh")
+    mkdir -p "$d/src" "$preservation/ai"
+    source="$d/src/vhs_tape.dv"; : > "$source"
+    source=$(realpath -- "$source")
+
+    # The pipeline names its profiles when it refuses one.
+    local accepted
+    out=$("$py" "$ROOT/video_upscale_pipeline.py" --profile no_such_profile "$source" 2>&1)
+    accepted=$(sed -n 's/.*choose from \(.*\))$/\1/p' <<<"$out" | tr -d "',")
+    [[ $accepted == *vhsdv_composite* ]] || { echo "could not read the pipeline's profiles: $out"; return 1; }
+    out=$("${enhance[@]}" --profile no_such_profile "$source" 2>&1); rc=$?
+    (( rc == 2 )) || { echo "an unknown profile should be refused with 2, got $rc: $out"; return 1; }
+    grep -Fq "(choose from: $accepted)" <<<"$out" \
+        || { echo "profiles differ from the pipeline's ($accepted): $out"; return 1; }
+    # Two listed names in one argument, an empty one and part of one are not profiles.
+    for profile in 'dv hi8dv' '' 'vhs' '*'; do
+        out=$("${enhance[@]}" --profile "$profile" --dry-run "$source" 2>&1); rc=$?
+        (( rc == 2 )) || { echo "profile '$profile' should be refused with 2, got $rc: $out"; return 1; }
+    done
+    out=$("${enhance[@]}" --profile 2>&1); rc=$?
+    (( rc == 2 )) || { echo "--profile without a name should exit 2, got $rc: $out"; return 1; }
+
+    for profile in $accepted; do
+        out=$("${enhance[@]}" --profile "$profile" --dry-run "$source" 2>&1) || { echo "$out"; return 1; }
+        grep -Fq -- "--profile $profile --scale 2" <<<"$out" \
+            || { echo "$profile did not reach the pipeline: $out"; return 1; }
+        grep -Fq -- '--mask 8 --output-dir' <<<"$out" \
+            || { echo "--profile $profile changed the mask: $out"; return 1; }
+    done
+
+    # An unfinished run of the named profile is another job; one of the chosen
+    # profile is continued, and resumed without repeating the option.
+    run=$(mkrun "$preservation/ai" vhs-composite other '{}') || return 1
+    mkdir -p "$run/state" "$run/work/masters"; : > "$run/work/masters/vhs_master.mp4"
+    run_manifest_set "$run" --arg src "$source" '.sources = [$src]' || return 1
+    jq -n --arg source "$source" --arg master "$run/work/masters/vhs_master.mp4" \
+        '{version:2, source_capture:$source, prepared_master:$master,
+          pipeline:{profile:"vhsdv_composite",scale:2,model:null,rife:false,crf:23,
+                    chunk_duration:null,chunk_threshold:900}}' \
+        > "$run/state/enhance_tape.json" || return 1
+    run_set_current "$preservation/ai" "$run" || return 1
+    out=$("${enhance[@]}" --dry-run "$source" 2>&1) || { echo "$out"; return 1; }
+    [[ $out != *"Continuing the unfinished run"* ]] \
+        || { echo "vhsdv continued a vhsdv_composite run: $out"; return 1; }
+    out=$("${enhance[@]}" --profile vhsdv_composite --dry-run "$source" 2>&1) || { echo "$out"; return 1; }
+    grep -Fq "Continuing the unfinished run of this capture: $run" <<<"$out" \
+        || { echo "the same profile did not continue its run: $out"; return 1; }
+    out=$("${enhance[@]}" --resume --dry-run 2>&1) || { echo "$out"; return 1; }
+    grep -Fq -- '--profile vhsdv_composite --scale 2' <<<"$out" \
+        || { echo "--resume lost the profile: $out"; return 1; }
+    out=$("${enhance[@]}" --resume --profile vhsdv --dry-run 2>&1); rc=$?
+    (( rc == 2 )) || { echo "--resume with --profile should exit 2, got $rc: $out"; return 1; }
+}
+
 # A VHS run is filed as "other", as the pipeline files its own runs of that
 # profile. The script reaches it through its own state, for --resume and for a
 # relaunch of the same capture, and refuses a run without that state.
@@ -1864,6 +1924,7 @@ main() {
     run_test 'resume: Hi8 short form reconstructs source and recipe'     t_hi8_short_resume_reconstructs_the_recorded_command
     run_test 'relaunch: same capture continues its unfinished run'     t_hi8_relaunch_continues_the_current_run
     run_test 'tape: the name chooses mask and profile, or is refused'   t_tape_names_choose_mask_and_profile
+    run_test 'tape: --profile replaces the profile the name implies'    t_tape_profile_option_replaces_the_named_profile
     run_test 'tape: a VHS run resumes and continues on relaunch'        t_tape_vhs_run_resumes_and_continues
     run_test 'tape: a VHS run is filed as other, masked by its name'    t_tape_vhs_run_is_filed_as_other
     run_test 'resume: no-chunk run releases master before GPU'           t_no_chunk_releases_master_and_resumes_from_prefilter

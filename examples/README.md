@@ -57,7 +57,16 @@ CRF 23, and stores AAC-compressed sound in MP4. Preparation retains each
 interlaced field's moment of motion as a full picture at about 59.94 fps
 (field rate), so no RIFE-generated intermediate pictures are needed.
 These are this wrapper's chosen settings, not required values for every tape.
-Change the example script when you need another recipe. Preparation and
+Change the example script when you need another recipe.
+
+`--profile` replaces the profile the name implies and leaves the mask alone.
+Use it for a tape that took another path, such as VHS through composite:
+
+```bash
+examples/enhance_tape.sh --profile vhsdv_composite vhs_capture01.dv
+```
+
+The run records the profile, so `--resume` needs no `--profile`. Preparation and
 upscaling both ask for confirmation. `--yes-upscale` skips the upscale prompt;
 `--yes` skips both. `--dry-run` prints the commands without processing media.
 
